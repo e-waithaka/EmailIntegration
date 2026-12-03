@@ -1,0 +1,21 @@
+# Outlook ⇄ Dynamics 365 CRM Connector (no licence cost)
+
+A read-mode Outlook add-in (works in Outlook on the web, new Outlook, classic Windows, Mac) that talks
+**directly to the Dataverse Web API as the signed-in user**. No server, no database, no client secret, no premium connectors.
+
+| Feature | What happens in Dataverse |
+|---|---|
+| Participant lookup | Matches From/To/Cc against Contact, Lead, Account, User |
+| Track email | Creates a completed Email activity (Received/Sent), parties resolved, Regarding set, de-duplicated on Message-ID |
+| Attachments (optional) | Uploaded as `activitymimeattachment` (size-capped) |
+| + Contact / + Lead | One click for unknown senders |
+| Follow-up task | Task regarding the chosen record |
+| Support case | Case with Contact/Account as customer |
+| Regarding picker | Search Opportunity, Account, Case, Contact |
+
+Read **docs/IMPLEMENTATION.md** for the full design, setup and rollout.
+
+    npm install
+    # edit src/config.js  (orgUrl, clientId, tenantId)
+    BASE_URL=https://<host> PROVIDER="Your Org" npm run build    # -> dist/ (+ dist/manifest.xml)
+    node --test tests/dataverse.test.js

@@ -1,0 +1,119 @@
+# Implementation guide: Outlook ⇄ Dynamics 365 at zero extra cost
+
+## 1. The request, broken down
+
+"Custom or no-financial-cost interaction of Outlook with CRM" really contains four separable needs:
+
+1. **See CRM context while reading mail** (who is this sender, what are they linked to).
+2. **Capture mail into CRM** (track the email, attachments, link to the right record).
+3. **Act from the mail** (create contact/lead, task, case) without switching apps.
+4. **Automate in the background** (no clicks: mailbox → CRM, CRM → Outlook reminders).
+
+## 2. Options and cost
+
+| Layer | Approach | Extra cost | Covers | Trade-off |
+|---|---|---|---|---|
+| A | **Dynamics 365 App for Outlook** (out of box) | None beyond your D365 licences | 1, 2 (+ appointments) | Needs **server-side sync** enabled per mailbox; sync runs ~every 15 min; limited customisation |
+| B | **This custom add-in** (Office.js + Dataverse Web API) | None: free Entra registration, free static hosting, API access is included in your D365 user licence | 1, 2, 3 | You own and maintain the code |
+| C | **Power Automate flows** | Included with D365 use rights for flows in the context of the app (confirm against your licence) | 4 | Runs as a connection owner, not interactively |
+
+**Recommendation:** start with **A** if your mailboxes can use server-side sync and the standard behaviour is enough; add **B** where users need
+task/case/lead creation, a custom regarding picker, or control over what is captured; add **C** for automation. B and A can coexist (both are add-ins),
+but tell users which button to use to avoid double-tracking. B de-duplicates on Message-ID, A on its own tracking token, so they will not recognise each other's items.
+
+## 3. Architecture (Layer B)
+
+```
+Outlook (any client)
+  └─ task pane  https://<free static host>/taskpane.html     (HTML/JS only)
+       ├─ Office.js: reads subject, body, participants, attachments
+       ├─ auth.js ──► Office dialog ──► auth-dialog.js (MSAL.js, auth-code + PKCE)
+       │                                   └─► Microsoft Entra ID ──► token for https://<org>.crm.dynamics.com/user_impersonation
+       └─ dataverse.js ──► https://<org>.crm.dynamics.com/api/data/v9.2  (Bearer token = the user)
+```
+
+Key design decisions:
+
+* **Delegated, not app-only.** Calls run as the user, so Dataverse security roles, business units and field security apply exactly as in the CRM UI. No service account, **no secret to leak or rotate**.
+* **Auth in a dialog.** Outlook task panes can't host MSAL popups/redirects, so MSAL runs in an Office dialog (same origin), tries cached account → `ssoSilent` with the mailbox address → interactive. The token is handed back with `messageParent`, kept **in memory only** in the task pane, and refreshed 2 min before expiry or on a 401.
+* **Idempotent tracking.** The internet Message-ID is stored in `email.messageid` and checked before create.
+* **Email closed out correctly.** Created with parties and regarding, then PATCHed to *Completed / Received (4)* or *Sent (3)*, so it isn't an editable draft.
+* **Back-dated.** `overriddencreatedon` preserves the original message time.
+* **XML manifest** (not the unified JSON manifest): the XML add-in-only manifest is supported in production on **every** Outlook client including Mac and mobile, while the unified manifest does not yet cover Outlook on Mac or mobile (Microsoft docs, checked Dec 2026). Conversion later is a one-line command: `npx office-addin-manifest-converter convert manifest.xml`.
+* **Least privilege.** Manifest permission is `ReadItem` only; Dataverse permissions come from the user's own security role.
+
+## 4. Setup (about 45 minutes)
+
+### Step 1: Entra ID app registration (free)
+1. entra.microsoft.com → *App registrations* → **New registration**. Name `Outlook CRM Connector`; supported accounts: *this organisation only* (set `tenantId` in config to the directory ID) .
+2. **Authentication** → *Add a platform* → **Single-page application** → Redirect URI: `https://<your-host>/auth-dialog.html` (add `https://localhost:3000/auth-dialog.html` for dev). No implicit-flow boxes.
+3. **API permissions** → Add → *Dynamics CRM* → Delegated → **user_impersonation**. If your tenant blocks user consent, click *Grant admin consent*.
+4. Copy **Application (client) ID** and **Directory (tenant) ID** into `src/config.js` together with `orgUrl` (e.g. `https://contoso.crm.dynamics.com`, from Power Platform admin centre → Environments).
+
+### Step 2: Dataverse security
+Users need, in their existing role: **Create/Read** on Email, Task, Contact, Lead, Case (Incident), Activity MIME Attachment, **Read** on Account, Opportunity, User; **Append / Append To** on the records they link to. Standard *Salesperson* / *Customer Service Rep* roles already cover this. Test with a non-admin account first.
+
+### Step 3: Host (free)
+Any static HTTPS host works. Pick one:
+* **GitHub Pages** (public repo, free): push this folder, enable *Pages → GitHub Actions*; the included workflow builds and deploys. *Private repos need a paid plan.* None of the config values are secrets, but a public repo does reveal your org URL, so keep it generic if that matters.
+* **Azure Static Web Apps (Free plan)**, **Cloudflare Pages**, **Netlify**, or an internal IIS/nginx with a valid certificate.
+
+Build manually if not using the workflow:
+```
+npm install
+BASE_URL=https://<host>/<path> PROVIDER="Your Org" npm run build
+# upload everything in dist/
+```
+`dist/manifest.xml` is generated with a stable add-in GUID (`addin-id.txt`, commit it) so redeploys update in place.
+
+### Step 4: Install
+* **Try it yourself (2 min):** Outlook on the web → open any email → *… → Get Add-ins → My add-ins → Custom add-ins → Add from URL* → `https://<host>/manifest.xml`.
+* **Roll out to users:** Microsoft 365 admin centre → *Settings → Integrated apps → Upload custom apps → Office Add-in → Provide link to manifest file*, choose users/groups. Deployment can take up to 24 h to appear.
+
+### Step 5: First run
+Open an email → **CRM Connector** on the ribbon → *Sign in* (one click is required so the pop-up isn't blocked) → matched people appear.
+
+## 5. Testing checklist
+- [ ] Sign in as a non-admin; confirm `WhoAmI` succeeds.
+- [ ] Email from a known contact → shows *Contact* tag; Regarding pre-filled.
+- [ ] **Track** → Email activity in CRM, Completed/Received, From/To parties linked, correct regarding. Track again → banner "Already tracked".
+- [ ] Sent-items message → direction Outgoing, status Sent.
+- [ ] Attachment ≤ cap uploaded; larger skipped with a message.
+- [ ] Unknown sender → *+ Contact* / *+ Lead* creates it and links it.
+- [ ] Task and Case appear with correct regarding/customer.
+- [ ] Repeat in **Outlook on the web, new Outlook, classic Windows, Mac**.
+
+## 6. Verify-against-your-org items (honest caveats)
+This build was unit-tested (Dataverse client against a mocked API) and UI-tested in a headless browser with Outlook/Dataverse mocked. It has **not** been run against a live tenant, and the manifest could not be sent through Microsoft's online validator from the build sandbox. Before go-live check:
+
+1. **Navigation property names** used for *regarding* binds (`regardingobjectid_<entity>_email`, `_task`) and `customerid_<entity>`. Confirm in `https://<org>/api/data/v9.2/$metadata` if a create returns "undeclared property". Names are built in one place (`trackEmail`, `createTask`, `createCase`).
+2. **Lead source value** `leadsourcecode: 8` is an out-of-box default; change in `createLead` if you've customised the option set.
+3. **Custom required fields** on Contact/Lead/Case in your org will make quick-create fail with a clear message: add them to the payloads.
+4. Run `npx office-addin-manifest validate dist/manifest.xml` on a machine with internet access.
+5. If Outlook on Mac blocks the sign-in dialog, ensure `https://login.microsoftonline.com` is in `AppDomains` (already included) and pop-ups aren't blocked.
+
+## 7. Security & privacy notes
+* No secrets in the repo; PKCE auth-code flow; token held only in memory (MSAL's cache in the dialog uses `localStorage` of your host's origin: host on a dedicated origin you control).
+* The add-in uploads email content to **your own** Dataverse only; there is no third-party backend.
+* Set a Content-Security-Policy header on the host if it supports it: allow `self`, `appsforoffice.microsoft.com`, `login.microsoftonline.com`, `*.dynamics.com`.
+* Users can only create/see what their Dynamics security role allows.
+
+## 8. Layer A: zero-code option (Dynamics 365 App for Outlook)
+1. Settings → Email Configuration → set **Process Email Using = Server-Side Synchronization** (default sync method).
+2. Make sure each user's mailbox record is *Approved* and *Test & Enable*d with incoming/outgoing email and appointments/contacts/tasks = Server-Side Sync.
+3. Settings → *Dynamics 365 App for Outlook*: tick *automatically add to all eligible users* (or per user). Users need the **App for Outlook** privileges in their role.
+4. Known behaviour: tracked items show *Pending* until sync completes (about 15 minutes).
+
+## 9. Layer C: automation recipes (Power Automate)
+**Recipe 1: Shared mailbox → Case.** Trigger *When a new email arrives in a shared mailbox (V2)* (Office 365 Outlook, standard). Steps: *List rows* Contacts where `emailaddress1 eq '@{triggerOutputs()?['body/from']}'` → *Add a new row* Case (title = subject, customer = contact) → *Add a new row* Email (regarding = case). 
+**Recipe 2: CRM task → Outlook reminder.** Trigger *When a row is added, modified or deleted* (Tasks, Added, scope *Organisation*, filter `scheduledend ne null`). *Delay until* due − 1 day → *Create event (V4)* in the owner's calendar (subject, link to the record).
+Check that both connectors show no premium badge in your environment; Dataverse and Office 365 Outlook are standard connectors.
+
+## 10. Extending
+* Compose-mode "Track on send" (`MessageComposeCommandSurface` + `OnMessageSend` event): add a second `Form` and an event runtime.
+* Calendar appointments (`ItemRead` for appointments → create Appointment activity).
+* Per-org field mappings: add a `mapping` block to `src/config.js` and read it in `dataverse.js`.
+* Telemetry: none by default; add Application Insights (free tier) if you want usage data.
+
+## 11. Maintenance
+Rebuild/redeploy to update (users get the new code immediately, since the manifest only points at the host). Bump `<Version>` in the template only when the manifest itself changes (new buttons, permissions). Add-in GUID lives in `addin-id.txt`; never change it.

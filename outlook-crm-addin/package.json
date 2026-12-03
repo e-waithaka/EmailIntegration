@@ -1,0 +1,21 @@
+{
+  "name": "outlook-crm-addin",
+  "version": "1.0.0",
+  "description": "Zero-licence-cost Outlook add-in that connects Outlook mail to Dynamics 365 / Dataverse",
+  "private": true,
+  "scripts": {
+    "build": "node scripts/build.js",
+    "validate": "office-addin-manifest validate dist/manifest.xml",
+    "certs": "office-addin-dev-certs install",
+    "serve": "npm run build && http-server dist -S -C %USERPROFILE%/.office-addin-dev-certs/localhost.crt -K %USERPROFILE%/.office-addin-dev-certs/localhost.key -p 3000 -c-1",
+    "serve:unix": "npm run build && http-server dist -S -C $HOME/.office-addin-dev-certs/localhost.crt -K $HOME/.office-addin-dev-certs/localhost.key -p 3000 -c-1"
+  },
+  "dependencies": {
+    "@azure/msal-browser": "^4.0.0"
+  },
+  "devDependencies": {
+    "http-server": "^14.1.1",
+    "office-addin-dev-certs": "^1.13.0",
+    "office-addin-manifest": "^1.13.0"
+  }
+}

@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CRM Connector</title>
+<link rel="stylesheet" href="taskpane.css">
+<script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
+<script src="config.js"></script>
+<script src="auth.js"></script>
+<script src="dataverse.js"></script>
+</head>
+<body>
+<header><h1>CRM Connector</h1><span id="who" class="muted"></span></header>
+
+<div id="toast" role="status" aria-live="polite" hidden></div>
+
+<section id="signin" hidden>
+  <p>Sign in with your work account to connect this mailbox to Dynamics 365.</p>
+  <button id="btnSignin" class="primary">Sign in</button>
+</section>
+
+<main id="app" hidden>
+  <section>
+    <h2>People on this email</h2>
+    <ul id="people" class="list"></ul>
+  </section>
+
+  <section>
+    <h2>Track in CRM</h2>
+    <div id="trackedBanner" class="banner" hidden></div>
+    <label class="lbl">Regarding</label>
+    <div id="regardingSel" class="chip-row"></div>
+    <div class="row">
+      <select id="searchType" aria-label="Record type">
+        <option value="opportunity">Opportunity</option>
+        <option value="account">Account</option>
+        <option value="incident">Case</option>
+        <option value="contact">Contact</option>
+      </select>
+      <input id="searchText" type="search" placeholder="Search by name…" aria-label="Search records">
+      <button id="btnSearch">Find</button>
+    </div>
+    <ul id="searchResults" class="list"></ul>
+    <label class="chk"><input type="checkbox" id="chkAtt"> Include file attachments (<span id="attCount">0</span>)</label>
+    <button id="btnTrack" class="primary">Track email</button>
+  </section>
+
+  <section>
+    <h2>Follow-up task</h2>
+    <input id="taskSubject" type="text" aria-label="Task subject">
+    <div class="row"><input id="taskDue" type="date" aria-label="Due date"><button id="btnTask">Create task</button></div>
+  </section>
+
+  <section>
+    <h2>Support case</h2>
+    <p class="muted" id="caseHint"></p>
+    <button id="btnCase">Create case from email</button>
+  </section>
+</main>
+<script src="taskpane.js"></script>
+</body></html>
