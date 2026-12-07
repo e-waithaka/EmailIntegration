@@ -187,10 +187,11 @@
   }
 
   // ---- boot --------------------------------------------------------------------------------
-  async function connect() {
+  async function connect(fresh) {
+    if (fresh) Auth.switchAccount();
     Dv.init({ orgUrl: cfg.orgUrl, apiVersion: cfg.apiVersion, getToken: Auth.getToken });
     try { await Dv.whoAmI(); }                              // forces sign-in + proves access
-    catch (e) { e.message = `${e.message} [${Auth.describe()}; expected tenant ${cfg.tenantId}]`; throw e; }
+    catch (e) { e.message = `${e.message} [${Auth.describe()}; expected tenant ${cfg.tenantId}; orgUrl ${cfg.orgUrl}]`; throw e; }
     $('signin').hidden = true;
     $('who').textContent = Auth.account() || '';
     await loadItem();
@@ -199,7 +200,8 @@
   Office.onReady((info) => {
     if (info.host !== Office.HostType.Outlook) return;
     if (/YOURORG/.test(cfg.orgUrl) || /^0+-/.test(cfg.clientId)) { toast('Not configured: edit src/config.js (orgUrl, clientId) and rebuild.', 'err'); return; }
-    $('btnSignin').onclick = (e) => guarded(e.target, connect);
+    $('btnSignin').onclick = (e) => guarded(e.target, () => connect(false));
+    $('btnSwitch').onclick = (e) => guarded(e.target, () => connect(true));
     $('btnTrack').onclick = (e) => guarded(e.target, doTrack);
     $('btnTask').onclick = (e) => guarded(e.target, doTask);
     $('btnCase').onclick = (e) => guarded(e.target, doCase);

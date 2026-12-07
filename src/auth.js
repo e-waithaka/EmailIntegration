@@ -3,6 +3,7 @@
   'use strict';
   let cached = null;      // { token, expiresOn, account }
   let pending = null;
+  let forceSwitch = false;   // next dialog ignores cached accounts and shows the account picker
 
   // Decode (not verify) the access token payload so we can show which identity/tenant was used.
   function decodeClaims(t) {
@@ -15,6 +16,7 @@
   function dialogUrl() {
     const u = new URL('auth-dialog.html', window.location.href);
     try { u.searchParams.set('hint', Office.context.mailbox.userProfile.emailAddress); } catch (e) { /* ignore */ }
+    if (forceSwitch) { u.searchParams.set('switch', '1'); forceSwitch = false; }
     return u.href;
   }
 
@@ -49,8 +51,10 @@
   function describe() {
     if (!cached) return 'not signed in';
     const c = cached.claims || {};
-    return `signed in as ${c.upn || c.unique_name || cached.account}, token tenant ${c.tid || '?'}`;
+    return `signed in as ${c.upn || c.unique_name || cached.account}, token tenant ${c.tid || '?'}, audience ${c.aud || '?'}`;
   }
 
-  window.Auth = { getToken, account: () => (cached ? cached.account : null), describe };
+  function switchAccount() { cached = null; forceSwitch = true; }
+
+  window.Auth = { getToken, switchAccount, account: () => (cached ? cached.account : null), describe };
 })();
