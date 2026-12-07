@@ -3,7 +3,10 @@ Office.onReady(async function () {
   const cfg = window.CRM_CONFIG;
   const send = (o) => Office.context.ui.messageParent(JSON.stringify(o));
   try {
-
+    // Which account to sign in with:
+    //   cfg.loginHint === 'mailbox' -> the Outlook mailbox address (works when mailbox account == CRM account)
+    //   cfg.loginHint === ''        -> let the user choose (default; best when the CRM account differs from the mailbox)
+    //   any other string            -> that exact account (e.g. 'you@villagereach.org')
     const mailbox = new URLSearchParams(location.search).get('hint') || undefined;
     const mode = (cfg.loginHint === undefined ? '' : cfg.loginHint);
     const hint = mode === 'mailbox' ? mailbox : (mode || undefined);
@@ -20,6 +23,12 @@ Office.onReady(async function () {
     await app.initialize();
 
     let result = await app.handleRedirectPromise();          // returning from the login redirect
+    if (!result && new URLSearchParams(location.search).get('switch') === '1') {
+      // User asked for a different account: drop cached accounts and show the picker.
+      for (const a of app.getAllAccounts()) { try { await app.clearCache({ account: a }); } catch (e) { /* ignore */ } }
+      await app.loginRedirect({ scopes, prompt: 'select_account' });
+      return;
+    }
     if (!result) {
       // Prefer a cached account that belongs to the configured tenant / hint
       const accts = app.getAllAccounts();

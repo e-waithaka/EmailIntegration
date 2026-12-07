@@ -199,15 +199,19 @@
 
   Office.onReady((info) => {
     if (info.host !== Office.HostType.Outlook) return;
-    if (/YOURORG/.test(cfg.orgUrl) || /^0+-/.test(cfg.clientId)) { toast('Not configured: edit src/config.js (orgUrl, clientId) and rebuild.', 'err'); return; }
-    $('btnSignin').onclick = (e) => guarded(e.target, () => connect(false));
-    $('btnSwitch').onclick = (e) => guarded(e.target, () => connect(true));
-    $('btnTrack').onclick = (e) => guarded(e.target, doTrack);
-    $('btnTask').onclick = (e) => guarded(e.target, doTask);
-    $('btnCase').onclick = (e) => guarded(e.target, doCase);
-    $('btnSearch').onclick = (e) => guarded(e.target, doSearch);
-    $('searchText').addEventListener('keydown', (e) => { if (e.key === 'Enter') guarded($('btnSearch'), doSearch); });
-    Office.context.mailbox.addHandlerAsync(Office.EventType.ItemChanged, () => { if (Auth.account()) guarded($('btnSignin'), loadItem); });
+    // Show the sign-in section first so a wiring problem below can never leave the pane blank.
     $('signin').hidden = false;      // first run needs a user gesture to open the dialog (popup blockers)
+    try {
+      if (/YOURORG/.test(cfg.orgUrl) || /^0+-/.test(cfg.clientId)) { toast('Not configured: edit src/config.js (orgUrl, clientId) and rebuild.', 'err'); return; }
+      const on = (id, fn) => { const n = $(id); if (n) n.onclick = fn; };
+      on('btnSignin', (e) => guarded(e.target, () => connect(false)));
+      on('btnSwitch', (e) => guarded(e.target, () => connect(true)));
+      on('btnTrack', (e) => guarded(e.target, doTrack));
+      on('btnTask', (e) => guarded(e.target, doTask));
+      on('btnCase', (e) => guarded(e.target, doCase));
+      on('btnSearch', (e) => guarded(e.target, doSearch));
+      $('searchText').addEventListener('keydown', (e) => { if (e.key === 'Enter') guarded($('btnSearch'), doSearch); });
+      Office.context.mailbox.addHandlerAsync(Office.EventType.ItemChanged, () => { if (Auth.account()) guarded($('btnSignin'), loadItem); });
+    } catch (e) { toast('Startup error: ' + ((e && e.message) || e), 'err'); console.error(e); }
   });
 })();
