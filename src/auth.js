@@ -51,7 +51,7 @@
   function describe() {
     if (!cached) return 'not signed in';
     const c = cached.claims || {};
-    return `signed in as ${c.upn || c.unique_name || cached.account}, token tenant ${c.tid || '?'}, audience ${c.aud || '?'}`;
+    return `signed in as ${c.upn || c.unique_name || c.email || cached.account}, token tenant ${c.tid || '?'}, audience ${c.aud || '?'}, oid ${c.oid || '?'}, idp ${c.idp || '(none)'}, name ${c.name || '?'}`;
   }
 
   function switchAccount() { cached = null; forceSwitch = true; }
