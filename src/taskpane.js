@@ -189,7 +189,8 @@
   // ---- boot --------------------------------------------------------------------------------
   async function connect() {
     Dv.init({ orgUrl: cfg.orgUrl, apiVersion: cfg.apiVersion, getToken: Auth.getToken });
-    await Dv.whoAmI();                                      // forces sign-in + proves access
+    try { await Dv.whoAmI(); }                              // forces sign-in + proves access
+    catch (e) { e.message = `${e.message} [${Auth.describe()}; expected tenant ${cfg.tenantId}]`; throw e; }
     $('signin').hidden = true;
     $('who').textContent = Auth.account() || '';
     await loadItem();

@@ -4,6 +4,14 @@
   let cached = null;      // { token, expiresOn, account }
   let pending = null;
 
+  // Decode (not verify) the access token payload so we can show which identity/tenant was used.
+  function decodeClaims(t) {
+    try {
+      const b = t.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+      return JSON.parse(decodeURIComponent(escape(atob(b))));
+    } catch (e) { return {}; }
+  }
+
   function dialogUrl() {
     const u = new URL('auth-dialog.html', window.location.href);
     try { u.searchParams.set('hint', Office.context.mailbox.userProfile.emailAddress); } catch (e) { /* ignore */ }
@@ -22,7 +30,7 @@
           let m;
           try { m = JSON.parse(arg.message); } catch (e) { return reject(new Error('Bad sign-in response')); }
           if (!m.ok) return reject(new Error(m.error || 'Sign-in failed'));
-          resolve({ token: m.token, expiresOn: m.expiresOn, account: m.account });
+          resolve({ token: m.token, expiresOn: m.expiresOn, account: m.account, claims: decodeClaims(m.token) });
         });
         dlg.addEventHandler(Office.EventType.DialogEventReceived, (e) => {
           // 12006 = user closed the dialog
@@ -38,5 +46,11 @@
     return (await pending).token;
   }
 
-  window.Auth = { getToken, account: () => (cached ? cached.account : null) };
+  function describe() {
+    if (!cached) return 'not signed in';
+    const c = cached.claims || {};
+    return `signed in as ${c.upn || c.unique_name || cached.account}, token tenant ${c.tid || '?'}`;
+  }
+
+  window.Auth = { getToken, account: () => (cached ? cached.account : null), describe };
 })();
