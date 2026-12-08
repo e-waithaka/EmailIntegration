@@ -23,3 +23,6 @@ button.mini{padding:1px 7px;font-size:11px}
 #toast{position:sticky;top:0;z-index:5;padding:8px 10px;border-radius:4px;margin:6px 0;background:var(--chip);border-left:3px solid var(--accent)}
 #toast.ok{border-color:var(--ok)}#toast.err{border-color:var(--err)}
 a{color:var(--accent)}
+button.primary.alt{background:var(--bg);color:var(--accent)}
+button.primary.alt:disabled{color:var(--muted)}
+#btnUnfollow{margin-top:8px}

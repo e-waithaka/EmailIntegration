@@ -5,10 +5,11 @@ A read-mode Outlook add-in (works in Outlook on the web, new Outlook, classic Wi
 
 | Feature | What happens in Dataverse |
 |---|---|
-| Participant lookup | Matches From/To/Cc against Contact, Lead, Account, User |
+| Participant lookup | Matches From/To/Cc against Contact, Account, User |
 | Track email | Creates a completed Email activity (Received/Sent), parties resolved, Regarding set, de-duplicated on Message-ID |
 | Attachments (optional) | Uploaded as `activitymimeattachment` (size-capped) |
-| + Contact / + Lead | One click for unknown senders |
+| + Contact | One click for unknown senders |
+| **Track whole conversation** | Tracks this email, marks the thread as *followed*, auto-tracks later messages you open, optionally backfills earlier ones (Graph) |
 | Follow-up task | Task regarding the chosen record |
 | Support case | Case with Contact/Account as customer |
 | Regarding picker | Search Opportunity, Account, Case, Contact |

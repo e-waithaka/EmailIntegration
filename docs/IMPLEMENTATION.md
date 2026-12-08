@@ -6,7 +6,7 @@
 
 1. **See CRM context while reading mail** (who is this sender, what are they linked to).
 2. **Capture mail into CRM** (track the email, attachments, link to the right record).
-3. **Act from the mail** (create contact/lead, task, case) without switching apps.
+3. **Act from the mail** (create contact, task, case) without switching apps.
 4. **Automate in the background** (no clicks: mailbox → CRM, CRM → Outlook reminders).
 
 ## 2. Options and cost
@@ -18,7 +18,7 @@
 | C | **Power Automate flows** | Included with D365 use rights for flows in the context of the app (confirm against your licence) | 4 | Runs as a connection owner, not interactively |
 
 **Recommendation:** start with **A** if your mailboxes can use server-side sync and the standard behaviour is enough; add **B** where users need
-task/case/lead creation, a custom regarding picker, or control over what is captured; add **C** for automation. B and A can coexist (both are add-ins),
+task/case creation, a custom regarding picker, or control over what is captured; add **C** for automation. B and A can coexist (both are add-ins),
 but tell users which button to use to avoid double-tracking. B de-duplicates on Message-ID, A on its own tracking token, so they will not recognise each other's items.
 
 ## 3. Architecture (Layer B)
@@ -51,7 +51,7 @@ Key design decisions:
 4. Copy **Application (client) ID** and **Directory (tenant) ID** into `src/config.js` together with `orgUrl` (e.g. `https://contoso.crm.dynamics.com`, from Power Platform admin centre → Environments).
 
 ### Step 2: Dataverse security
-Users need, in their existing role: **Create/Read** on Email, Task, Contact, Lead, Case (Incident), Activity MIME Attachment, **Read** on Account, Opportunity, User; **Append / Append To** on the records they link to. Standard *Salesperson* / *Customer Service Rep* roles already cover this. Test with a non-admin account first.
+Users need, in their existing role: **Create/Read** on Email, Task, Contact, Case (Incident), Activity MIME Attachment, **Read** on Account, Opportunity, User; **Append / Append To** on the records they link to. Standard *Salesperson* / *Customer Service Rep* roles already cover this. Test with a non-admin account first.
 
 ### Step 3: Host (free)
 Any static HTTPS host works. Pick one:
@@ -79,7 +79,7 @@ Open an email → **CRM Connector** on the ribbon → *Sign in* (one click is re
 - [ ] **Track** → Email activity in CRM, Completed/Received, From/To parties linked, correct regarding. Track again → banner "Already tracked".
 - [ ] Sent-items message → direction Outgoing, status Sent.
 - [ ] Attachment ≤ cap uploaded; larger skipped with a message.
-- [ ] Unknown sender → *+ Contact* / *+ Lead* creates it and links it.
+- [ ] Unknown sender → *+ Contact* creates it and links it.
 - [ ] Task and Case appear with correct regarding/customer.
 - [ ] Repeat in **Outlook on the web, new Outlook, classic Windows, Mac**.
 
@@ -87,10 +87,9 @@ Open an email → **CRM Connector** on the ribbon → *Sign in* (one click is re
 This build was unit-tested (Dataverse client against a mocked API) and UI-tested in a headless browser with Outlook/Dataverse mocked. It has **not** been run against a live tenant, and the manifest could not be sent through Microsoft's online validator from the build sandbox. Before go-live check:
 
 1. **Navigation property names** used for *regarding* binds (`regardingobjectid_<entity>_email`, `_task`) and `customerid_<entity>`. Confirm in `https://<org>/api/data/v9.2/$metadata` if a create returns "undeclared property". Names are built in one place (`trackEmail`, `createTask`, `createCase`).
-2. **Lead source value** `leadsourcecode: 8` is an out-of-box default; change in `createLead` if you've customised the option set.
-3. **Custom required fields** on Contact/Lead/Case in your org will make quick-create fail with a clear message: add them to the payloads.
-4. Run `npx office-addin-manifest validate dist/manifest.xml` on a machine with internet access.
-5. If Outlook on Mac blocks the sign-in dialog, ensure `https://login.microsoftonline.com` is in `AppDomains` (already included) and pop-ups aren't blocked.
+2. **Custom required fields** on Contact/Case in your org will make quick-create fail with a clear message: add them to the payloads.
+3. Run `npx office-addin-manifest validate dist/manifest.xml` on a machine with internet access.
+4. If Outlook on Mac blocks the sign-in dialog, ensure `https://login.microsoftonline.com` is in `AppDomains` (already included) and pop-ups aren't blocked.
 
 ## 7. Security & privacy notes
 * No secrets in the repo; PKCE auth-code flow; token held only in memory (MSAL's cache in the dialog uses `localStorage` of your host's origin: host on a dedicated origin you control).
@@ -117,3 +116,32 @@ Check that both connectors show no premium badge in your environment; Dataverse 
 
 ## 11. Maintenance
 Rebuild/redeploy to update (users get the new code immediately, since the manifest only points at the host). Bump `<Version>` in the template only when the manifest itself changes (new buttons, permissions). Add-in GUID lives in `addin-id.txt`; never change it.
+
+## 12. Track whole conversation (follow a thread)
+
+**What the button does.** *Track whole conversation* tracks the open email as an Email activity, marks it as **followed**, and from then on every later message in the same thread is tracked automatically **when you open it with the add-in** (pin the pane with the pin icon so it follows the message you select). Optionally it also tracks the *earlier* messages (backfill). *Stop following this conversation* clears the marker; already-tracked emails stay in CRM.
+
+**How a thread is recognised.** From the message headers (`Message-ID`, `In-Reply-To`, `References`), the same identity every mail client uses. A reply is "followed" when any message in its `References` chain is a tracked Email carrying the follow marker. The marker is stored on the Email activity in the standard **Sub-Category** field (value `Follow conversation`), so **no new tables or columns are needed**. To use your own Two Options column instead, create it on Email and set `follow: { field: "vr_followconversation", value: true }` in `config.js`. Use that if Dynamics in your org refuses edits to completed emails (see below).
+
+**Replies pick up the same Regarding record** as the followed message.
+
+### What it cannot do on its own (platform limits)
+| Wish | Limit | What to do |
+|---|---|---|
+| Track replies you never open | Outlook add-ins have no "new mail arrived" event | Pin the pane and open the message, or add the Power Automate flow below |
+| Track replies you send | Your sent reply is only tracked when you open it from Sent Items with the pane | Same as above |
+| Earlier messages | Add-ins can no longer list a conversation (EWS is retired). Needs Microsoft Graph | Turn on backfill (below) |
+| Messages where a mail client dropped `References` | Thread link is lost | Track that message once with the button; later replies follow again |
+| Converting a plain-tracked email to followed | Updates a *completed* email. Some orgs block this | Use the custom Two Options column |
+
+### Turn on backfill of earlier messages (optional)
+1. Entra → app registration → **API permissions → Add a permission → Microsoft Graph → Delegated → `Mail.Read`**.
+2. Backfill signs in to the **mailbox**. If your mailbox tenant differs from the Dynamics tenant (guest setups), the app must be **multitenant** and `Mail.Read` consented in the mailbox tenant (users can usually consent themselves; otherwise an admin uses `https://login.microsoftonline.com/<mailbox-tenant-id>/adminconsent?client_id=<clientId>`).
+3. In `config.js`: `enableBackfill: true`, and `graphTenantId: "organizations"` (or the mailbox tenant GUID). 
+4. First use shows one extra sign-in window for the mailbox. Backfill tracks up to `maxBackfill` (default 100) earlier non-draft messages, without attachments.
+
+### Fully automatic future tracking (Power Automate, not included)
+To track replies without opening them, build one flow per mailbox owner: trigger **When a new email arrives (V3)** → look up Email activities whose `messageid` is in the new message's `In-Reply-To` / `References` headers **and** whose `subcategory` equals `Follow conversation` → if found, create the Email activity (same Regarding) and set the same marker. Check that the trigger in your environment exposes the internet headers (otherwise use `conversationId` matching with a custom column). This part has not been built or tested here.
+
+### Config options (all optional)
+`autoTrackFollowed` (default true) · `enableBackfill` (default false) · `graphTenantId` · `maxBackfill` · `follow: { field, value }`.

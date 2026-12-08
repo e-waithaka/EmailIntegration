@@ -6,6 +6,8 @@
 <script src="config.js"></script>
 <script src="auth.js"></script>
 <script src="dataverse.js"></script>
+<script src="thread.js"></script>
+<script src="graph.js"></script>
 </head>
 <body>
 <header><h1>CRM Connector</h1><span id="who" class="muted"></span></header>
@@ -41,7 +43,10 @@
     </div>
     <ul id="searchResults" class="list"></ul>
     <label class="chk"><input type="checkbox" id="chkAtt"> Include file attachments (<span id="attCount">0</span>)</label>
-    <button id="btnTrack" class="primary">Track email</button>
+    <button id="btnTrack" class="primary">Track this email</button>
+    <button id="btnFollow" class="primary alt">Track whole conversation</button>
+    <button id="btnUnfollow" class="mini" type="button" hidden>Stop following this conversation</button>
+    <p class="muted" id="followHint">Tracks this email and every later message in the thread you open (and earlier ones if backfill is on).</p>
   </section>
 
   <section>

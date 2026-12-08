@@ -1,9 +1,10 @@
-/* Task-pane side of auth: opens the Office dialog that runs MSAL and returns an access token. */
+/* Task-pane side of auth: opens the Office dialog that runs MSAL and returns an access token.
+   Two resources: 'dv' (Dynamics, always) and 'graph' (Microsoft Graph Mail.Read, only for optional backfill). */
 (function () {
   'use strict';
-  let cached = null;      // { token, expiresOn, account }
-  let pending = null;
-  let forceSwitch = false;   // next dialog ignores cached accounts and shows the account picker
+  const cache = { dv: null, graph: null };   // { token, expiresOn, account, claims }
+  const pending = {};
+  let forceSwitch = false;                   // next Dynamics dialog ignores cached accounts and shows the account picker
 
   // Decode (not verify) the access token payload so we can show which identity/tenant was used.
   function decodeClaims(t) {
@@ -13,16 +14,17 @@
     } catch (e) { return {}; }
   }
 
-  function dialogUrl() {
+  function dialogUrl(res) {
     const u = new URL('auth-dialog.html', window.location.href);
+    u.searchParams.set('res', res);
     try { u.searchParams.set('hint', Office.context.mailbox.userProfile.emailAddress); } catch (e) { /* ignore */ }
-    if (forceSwitch) { u.searchParams.set('switch', '1'); forceSwitch = false; }
+    if (res === 'dv' && forceSwitch) { u.searchParams.set('switch', '1'); forceSwitch = false; }
     return u.href;
   }
 
-  function openDialog() {
+  function openDialog(res) {
     return new Promise((resolve, reject) => {
-      Office.context.ui.displayDialogAsync(dialogUrl(), { height: 60, width: 30, displayInIframe: false }, (r) => {
+      Office.context.ui.displayDialogAsync(dialogUrl(res), { height: 60, width: 30, displayInIframe: false }, (r) => {
         if (r.status !== Office.AsyncResultStatus.Succeeded) {
           return reject(new Error('Could not open sign-in window: ' + r.error.message));
         }
@@ -42,19 +44,22 @@
     });
   }
 
-  async function getToken(forceRefresh) {
-    if (!forceRefresh && cached && cached.expiresOn - Date.now() > 120000) return cached.token;
-    if (!pending) pending = openDialog().then((t) => { cached = t; return t; }).finally(() => { pending = null; });
-    return (await pending).token;
+  async function getToken(forceRefresh, res) {
+    res = res || 'dv';
+    const c = cache[res];
+    if (!forceRefresh && c && c.expiresOn - Date.now() > 120000) return c.token;
+    if (!pending[res]) pending[res] = openDialog(res).then((t) => { cache[res] = t; return t; }).finally(() => { pending[res] = null; });
+    return (await pending[res]).token;
   }
 
   function describe() {
-    if (!cached) return 'not signed in';
-    const c = cached.claims || {};
-    return `signed in as ${c.upn || c.unique_name || c.email || cached.account}, token tenant ${c.tid || '?'}, audience ${c.aud || '?'}, oid ${c.oid || '?'}, idp ${c.idp || '(none)'}, name ${c.name || '?'}`;
+    const c0 = cache.dv;
+    if (!c0) return 'not signed in';
+    const c = c0.claims || {};
+    return `signed in as ${c.upn || c.unique_name || c.email || c0.account}, token tenant ${c.tid || '?'}, audience ${c.aud || '?'}, oid ${c.oid || '?'}, idp ${c.idp || '(none)'}, name ${c.name || '?'}`;
   }
 
-  function switchAccount() { cached = null; forceSwitch = true; }
+  function switchAccount() { cache.dv = null; forceSwitch = true; }
 
-  window.Auth = { getToken, switchAccount, account: () => (cached ? cached.account : null), describe };
+  window.Auth = { getToken, switchAccount, account: () => (cache.dv ? cache.dv.account : null), describe };
 })();

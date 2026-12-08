@@ -2,29 +2,39 @@
 (function (root) {
   'use strict';
 
-  const state = { orgUrl: '', api: 'v9.2', getToken: null, fetchImpl: null };
+  const state = {
+    orgUrl: '', api: 'v9.2', getToken: null, fetchImpl: null,
+    // Where the "following this conversation" marker lives. Default = the standard Email "Sub-Category" column,
+    // so no customisation is needed. Point it at your own Two Options column if you prefer (value: true).
+    follow: { field: 'subcategory', value: 'Follow conversation' }
+  };
 
-  // Entity metadata: entity set, primary id, display column, and the single-valued
-  // navigation property used to bind "regarding" on email/task (verify in $metadata if your org differs).
+  // Entity metadata: entity set, primary id, display column. Regarding / customer binds use the
+  // single-valued navigation property names regardingobjectid_<entity>_email|task and customerid_<entity>.
   const ENT = {
     contact:     { set: 'contacts',      id: 'contactid',     name: 'fullname', label: 'Contact' },
-    lead:        { set: 'leads',         id: 'leadid',        name: 'fullname', label: 'Lead' },
     account:     { set: 'accounts',      id: 'accountid',     name: 'name',     label: 'Account' },
     opportunity: { set: 'opportunities', id: 'opportunityid', name: 'name',     label: 'Opportunity' },
     incident:    { set: 'incidents',     id: 'incidentid',    name: 'title',    label: 'Case' },
-    systemuser:  { set: 'systemusers',   id: 'systemuserid',  name: 'fullname', label: 'User' }
+    systemuser:  { set: 'systemusers',   id: 'systemuserid',  name: 'fullname', label: 'User' },
+    email:       { set: 'emails',        id: 'activityid',    name: 'subject',  label: 'Email' },
+    task:        { set: 'tasks',         id: 'activityid',    name: 'subject',  label: 'Task' }
   };
+  const REGARDING_OK = ['contact', 'account', 'opportunity', 'incident'];
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const q = (s) => String(s).replace(/'/g, "''");            // OData string literal escape
   const lc = (s) => String(s || '').trim().toLowerCase();
   const stripBraces = (g) => String(g || '').replace(/[{}]/g, '');
+  const msgId = (s) => (s ? String(s).trim().slice(0, 100) : '');   // what we store in email.messageid
+  const chunk = (a, n) => { const o = []; for (let i = 0; i < a.length; i += n) o.push(a.slice(i, i + n)); return o; };
 
   function init(o) {
     state.orgUrl = String(o.orgUrl || '').replace(/\/+$/, '');
     state.api = o.apiVersion || 'v9.2';
     state.getToken = o.getToken;
     state.fetchImpl = o.fetchImpl || (typeof fetch !== 'undefined' ? fetch.bind(root) : null);
+    if (o.follow) state.follow = Object.assign({}, state.follow, o.follow);
   }
 
   const base = () => `${state.orgUrl}/api/data/${state.api}`;
@@ -69,7 +79,7 @@
     }
   }
 
-  const get = (path) => request('GET', path);
+  const get = (path, prefer) => request('GET', path, undefined, prefer);
   const patch = (path, body) => request('PATCH', path, body);
 
   async function create(entity, payload) {
@@ -87,27 +97,30 @@
     return { userId: stripBraces(r.UserId), orgId: stripBraces(r.OrganizationId) };
   }
 
-  /** Resolve e-mail addresses to Contact > Lead > Account > User. Returns { addrLower: match } */
+  /** Resolve e-mail addresses to Contact > Account > User. Returns { addrLower: match } */
   async function findParticipants(addresses) {
-    const addrs = [...new Set(addresses.map(lc).filter(Boolean))].slice(0, 25);
+    const addrs = [...new Set(addresses.map(lc).filter(Boolean))];
     const out = {};
     if (!addrs.length) return out;
-    const jobs = [
-      ['contact',    `/contacts?$select=contactid,fullname,emailaddress1,emailaddress2,jobtitle,_parentcustomerid_value&$filter=statecode eq 0 and (${orFilter(['emailaddress1', 'emailaddress2'], addrs)})&$top=50`, ['emailaddress1', 'emailaddress2']],
-      ['lead',       `/leads?$select=leadid,fullname,emailaddress1,companyname&$filter=statecode eq 0 and (${orFilter(['emailaddress1'], addrs)})&$top=50`, ['emailaddress1']],
-      ['account',    `/accounts?$select=accountid,name,emailaddress1&$filter=statecode eq 0 and (${orFilter(['emailaddress1'], addrs)})&$top=50`, ['emailaddress1']],
-      ['systemuser', `/systemusers?$select=systemuserid,fullname,internalemailaddress&$filter=${orFilter(['internalemailaddress'], addrs)}&$top=50`, ['internalemailaddress']]
+    const defs = [
+      ['contact',    (c) => `/contacts?$select=contactid,fullname,emailaddress1,emailaddress2,jobtitle,_parentcustomerid_value&$filter=statecode eq 0 and (${orFilter(['emailaddress1', 'emailaddress2'], c)})&$top=50`, ['emailaddress1', 'emailaddress2']],
+      ['account',    (c) => `/accounts?$select=accountid,name,emailaddress1&$filter=statecode eq 0 and (${orFilter(['emailaddress1'], c)})&$top=50`, ['emailaddress1']],
+      ['systemuser', (c) => `/systemusers?$select=systemuserid,fullname,internalemailaddress&$filter=${orFilter(['internalemailaddress'], c)}&$top=50`, ['internalemailaddress']]
     ];
-    const results = await Promise.all(jobs.map(([, path]) => get(path).catch((e) => ({ value: [], _err: e }))));
-    // Priority order == jobs order; first hit for an address wins.
-    jobs.forEach(([type, , cols], i) => {
-      (results[i].value || []).forEach((row) => {
+    const chunks = chunk(addrs, 20);
+    const perType = await Promise.all(defs.map(async ([, path]) => {
+      const rs = await Promise.all(chunks.map((c) => get(path(c)).catch(() => ({ value: [] }))));
+      return rs.flatMap((r) => r.value || []);
+    }));
+    // Priority order == defs order; first hit for an address wins.
+    defs.forEach(([type, , cols], i) => {
+      perType[i].forEach((row) => {
         cols.forEach((c) => {
           const a = lc(row[c]);
           if (a && addrs.includes(a) && !out[a]) {
             out[a] = {
               type, id: stripBraces(row[ENT[type].id]), name: row[ENT[type].name] || a,
-              extra: row.jobtitle || row.companyname || '',
+              extra: row.jobtitle || '',
               accountId: row._parentcustomerid_value ? stripBraces(row._parentcustomerid_value) : null
             };
           }
@@ -127,14 +140,30 @@
     return (r.value || []).map((row) => ({ type, id: stripBraces(row[e.id]), name: row[e.name] }));
   }
 
-  async function findTrackedEmail(messageId) {
-    if (!messageId) return null;
-    const r = await get(`/emails?$select=activityid,subject&$filter=messageid eq '${q(messageId)}'&$top=1`);
-    const row = (r.value || [])[0];
-    return row ? { id: stripBraces(row.activityid), subject: row.subject } : null;
+  /**
+   * Which of these internet Message-IDs are already tracked as Email activities?
+   * Returns [{ id, messageId, subject, followed, regarding:{type,id,name}|null }]
+   */
+  async function findTrackedByMessageIds(ids) {
+    const uniq = [...new Set((ids || []).map(msgId).filter(Boolean))];
+    if (!uniq.length) return [];
+    const f = state.follow.field;
+    const prefer = 'odata.include-annotations="Microsoft.Dynamics.CRM.lookuplogicalname,OData.Community.Display.V1.FormattedValue"';
+    const pages = await Promise.all(chunk(uniq, 12).map((c) =>
+      get(`/emails?$select=activityid,messageid,subject,${f},_regardingobjectid_value&$filter=${c.map((i) => `messageid eq '${q(i)}'`).join(' or ')}&$top=100`, prefer)));
+    return pages.flatMap((p) => p.value || []).map((r) => {
+      const type = r['_regardingobjectid_value@Microsoft.Dynamics.CRM.lookuplogicalname'];
+      return {
+        id: stripBraces(r.activityid), messageId: r.messageid, subject: r.subject,
+        followed: r[f] === state.follow.value,
+        regarding: r._regardingobjectid_value && REGARDING_OK.includes(type)
+          ? { type, id: stripBraces(r._regardingobjectid_value), name: r['_regardingobjectid_value@OData.Community.Display.V1.FormattedValue'] || ENT[type].label }
+          : null
+      };
+    });
   }
 
-  // ---- Create ------------------------------------------------------------------------------
+  // ---- Create / update ---------------------------------------------------------------------
   const bindTo = (type, id) => `/${ENT[type].set}(${id})`;
 
   function splitName(displayName, address) {
@@ -157,21 +186,14 @@
     return create('contact', body);
   }
 
-  async function createLead(displayName, address, subject) {
-    const n = splitName(displayName, address);
-    return create('lead', {
-      firstname: n.first, lastname: n.last || address, emailaddress1: address,
-      subject: subject ? String(subject).slice(0, 300) : undefined,
-      leadsourcecode: 8 // "Other" (default option set value); adjust to your org if customised
-    });
-  }
-
   /**
    * Track an Outlook message as a completed Email activity.
    * msg: { subject, bodyHtml, messageId, isOutgoing, date, from:{address,name}, to:[], cc:[] }
    * matches: output of findParticipants. regarding: {type,id}|null
+   * opts.follow: also mark the e-mail as "following this conversation"
    */
-  async function trackEmail(msg, matches, regarding) {
+  async function trackEmail(msg, matches, regarding, opts) {
+    matches = matches || {};
     const parties = [];
     const add = (p, mask) => {
       const m = matches[lc(p.address)];
@@ -187,16 +209,27 @@
       subject: String(msg.subject || '(no subject)').slice(0, 200),
       description: String(msg.bodyHtml || '').slice(0, 900000),
       directioncode: !!msg.isOutgoing,
-      messageid: msg.messageId ? String(msg.messageId).slice(0, 100) : undefined,
+      messageid: msgId(msg.messageId) || undefined,
       email_activity_parties: parties
     };
     if (msg.date) payload.overriddencreatedon = new Date(msg.date).toISOString();
-    if (regarding) payload[`regardingobjectid_${regarding.type}_email@odata.bind`] = bindTo(regarding.type, regarding.id);
+    if (regarding && REGARDING_OK.includes(regarding.type)) payload[`regardingobjectid_${regarding.type}_email@odata.bind`] = bindTo(regarding.type, regarding.id);
+    if (opts && opts.follow) payload[state.follow.field] = state.follow.value;
 
-    const id = await create('email', Object.assign({}, payload));
+    const id = await create('email', payload);
     // Close it out so it shows as Received / Sent rather than an editable draft.
     await patch(`/emails(${id})`, { statecode: 1, statuscode: msg.isOutgoing ? 3 : 4 });
     return id;
+  }
+
+  /** Turn the "following this conversation" marker on or off for an already-tracked e-mail. */
+  async function setFollow(emailId, on) {
+    try {
+      await patch(`/emails(${emailId})`, { [state.follow.field]: on ? state.follow.value : null });
+    } catch (e) {
+      e.message = `Could not update the follow marker on the tracked e-mail (${e.message}). If Dynamics blocks edits to completed e-mails, use a custom Two Options column for the marker.`;
+      throw e;
+    }
   }
 
   async function addAttachment(emailId, att) {
@@ -209,7 +242,7 @@
 
   async function createTask(subject, dueDate, description, regarding) {
     const p = { subject: String(subject).slice(0, 200), description: description || '', scheduledend: new Date(dueDate).toISOString() };
-    if (regarding) p[`regardingobjectid_${regarding.type}_task@odata.bind`] = bindTo(regarding.type, regarding.id);
+    if (regarding && REGARDING_OK.includes(regarding.type)) p[`regardingobjectid_${regarding.type}_task@odata.bind`] = bindTo(regarding.type, regarding.id);
     return create('task', p);
   }
 
@@ -222,17 +255,12 @@
   }
 
   function recordUrl(type, id) {
-    const etn = { incident: 'incident', systemuser: 'systemuser' }[type] || type;
-    return `${state.orgUrl}/main.aspx?etn=${etn}&pagetype=entityrecord&id=${id}`;
+    return `${state.orgUrl}/main.aspx?etn=${type}&pagetype=entityrecord&id=${id}`;
   }
 
-  // 'task' and 'email' are created via entity sets too
-  ENT.email = { set: 'emails', id: 'activityid', name: 'subject', label: 'Email' };
-  ENT.task = { set: 'tasks', id: 'activityid', name: 'subject', label: 'Task' };
-
   const api = {
-    init, ENT, q, splitName, whoAmI, findParticipants, searchRecords, findTrackedEmail,
-    createContact, createLead, trackEmail, addAttachment, createTask, createCase, recordUrl, _request: request
+    init, ENT, q, msgId, chunk, splitName, whoAmI, findParticipants, searchRecords, findTrackedByMessageIds,
+    createContact, trackEmail, setFollow, addAttachment, createTask, createCase, recordUrl, _request: request
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Dv = api;
 })(typeof window !== 'undefined' ? window : globalThis);
