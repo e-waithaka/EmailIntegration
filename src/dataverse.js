@@ -26,7 +26,11 @@
   const q = (s) => String(s).replace(/'/g, "''");            // OData string literal escape
   const lc = (s) => String(s || '').trim().toLowerCase();
   const stripBraces = (g) => String(g || '').replace(/[{}]/g, '');
-  const msgId = (s) => (s ? String(s).trim().slice(0, 100) : '');   // what we store in email.messageid
+  // What we store in email.messageid: always <bracketed>, max 100 chars. Older rows may hold the bare form,
+  // so lookups try both forms.
+  const bare = (s) => String(s || '').trim().replace(/^<+/, '').replace(/>+$/, '');
+  const msgId = (s) => { const b = bare(s); return b ? ('<' + b + '>').slice(0, 100) : ''; };
+  const idVariants = (s) => { const b = bare(s); return b ? [...new Set([msgId(s), b.slice(0, 100)])] : []; };
   const chunk = (a, n) => { const o = []; for (let i = 0; i < a.length; i += n) o.push(a.slice(i, i + n)); return o; };
 
   function init(o) {
@@ -149,12 +153,12 @@
     if (!uniq.length) return [];
     const f = state.follow.field;
     const prefer = 'odata.include-annotations="Microsoft.Dynamics.CRM.lookuplogicalname,OData.Community.Display.V1.FormattedValue"';
-    const pages = await Promise.all(chunk(uniq, 12).map((c) =>
-      get(`/emails?$select=activityid,messageid,subject,${f},_regardingobjectid_value&$filter=${c.map((i) => `messageid eq '${q(i)}'`).join(' or ')}&$top=100`, prefer)));
+    const pages = await Promise.all(chunk(uniq, 8).map((c) =>
+      get(`/emails?$select=activityid,messageid,subject,${f},_regardingobjectid_value&$filter=${c.flatMap(idVariants).map((i) => `messageid eq '${q(i)}'`).join(' or ')}&$top=100`, prefer)));
     return pages.flatMap((p) => p.value || []).map((r) => {
       const type = r['_regardingobjectid_value@Microsoft.Dynamics.CRM.lookuplogicalname'];
       return {
-        id: stripBraces(r.activityid), messageId: r.messageid, subject: r.subject,
+        id: stripBraces(r.activityid), messageId: msgId(r.messageid), subject: r.subject,
         followed: r[f] === state.follow.value,
         regarding: r._regardingobjectid_value && REGARDING_OK.includes(type)
           ? { type, id: stripBraces(r._regardingobjectid_value), name: r['_regardingobjectid_value@OData.Community.Display.V1.FormattedValue'] || ENT[type].label }
@@ -191,8 +195,11 @@
    * msg: { subject, bodyHtml, messageId, isOutgoing, date, from:{address,name}, to:[], cc:[] }
    * matches: output of findParticipants. regarding: {type,id}|null
    * opts.follow: also mark the e-mail as "following this conversation"
+   * opts.attachments: [{ name, mimeType, base64 }]. Uploaded while the e-mail is still open (before it is
+   *   closed as Received/Sent): Dynamics will not accept attachments on a completed e-mail.
+   * Returns { id, attached:[names], failed:[{name,error}] }
    */
-  async function trackEmail(msg, matches, regarding, opts) {
+  async function trackEmailFull(msg, matches, regarding, opts) {
     matches = matches || {};
     const parties = [];
     const add = (p, mask) => {
@@ -217,10 +224,17 @@
     if (opts && opts.follow) payload[state.follow.field] = state.follow.value;
 
     const id = await create('email', payload);
+    const attached = [];
+    const failed = [];
+    for (const a of (opts && opts.attachments) || []) {
+      try { await addAttachment(id, a); attached.push(a.name); }
+      catch (e) { failed.push({ name: a.name, error: e.message }); }
+    }
     // Close it out so it shows as Received / Sent rather than an editable draft.
     await patch(`/emails(${id})`, { statecode: 1, statuscode: msg.isOutgoing ? 3 : 4 });
-    return id;
+    return { id, attached, failed };
   }
+  const trackEmail = async (msg, matches, regarding, opts) => (await trackEmailFull(msg, matches, regarding, opts)).id;
 
   /** Turn the "following this conversation" marker on or off for an already-tracked e-mail. */
   async function setFollow(emailId, on) {
@@ -260,7 +274,7 @@
 
   const api = {
     init, ENT, q, msgId, chunk, splitName, whoAmI, findParticipants, searchRecords, findTrackedByMessageIds,
-    createContact, trackEmail, setFollow, addAttachment, createTask, createCase, recordUrl, _request: request
+    createContact, trackEmail, trackEmailFull, setFollow, addAttachment, createTask, createCase, recordUrl, _request: request
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Dv = api;
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -145,3 +145,15 @@ To track replies without opening them, build one flow per mailbox owner: trigger
 
 ### Config options (all optional)
 `autoTrackFollowed` (default true) · `enableBackfill` (default false) · `graphTenantId` · `maxBackfill` · `follow: { field, value }`.
+
+## 13. Attachments, several Regarding records, automatic sign-in
+
+**Attachments.** They are uploaded to the Email *before* it is closed as Received/Sent (Dynamics does not accept attachments on a completed email). Each file is capped by `maxAttachmentBytes` (default 5 MB). If a file is skipped or rejected, the confirmation message now says which file and why. Followed messages tracked automatically include their attachments (`autoTrackAttachments`, default true; set false to switch off).
+
+**Several Regarding records.** A Dynamics email has exactly one *Regarding* record. To track one email under several records the add-in creates the email once for the primary record (marked ★) and a **linked copy** for each extra record, so the email appears on every record's timeline. Add records with **+ Regarding** next to a matched person or with the search box (Add). Contacts who are on the email are already linked as participants, so they see it on their timeline even without a copy. Followed threads reuse the same set of records for later messages. The cost is duplicate email records and, when attachments are included, one copy of each file per record.
+
+**Automatic sign-in.** After the first successful sign-in the pane signs in by itself next time it opens (a short Microsoft window may flash and close). The *Sign in* button stays as a fallback and *Use a different account* still works. Removing the window entirely needs Nested App Authentication, which needs an extra redirect URI (`brk-multihub://<your-host>`) on the app registration; it is not enabled here.
+
+**Why followed replies still need the pane open.** Outlook add-ins cannot run when mail arrives. A reply is tracked when you select it with the pane open, so **pin the pane** (pin icon) and select replies one after another. Replies you never open need a server-side flow (see section 12).
+
+**Message IDs.** Some Outlook clients return the Message-ID without angle brackets. IDs are now stored in `<bracketed>` form and looked up in both forms, so replies are matched to a followed thread either way.

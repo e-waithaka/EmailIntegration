@@ -15,7 +15,7 @@
 <div id="toast" role="status" aria-live="polite" hidden></div>
 
 <section id="signin" hidden>
-  <p>Sign in with your work account to connect this mailbox to Dynamics 365.</p>
+  <p id="signinMsg">Sign in with your work account to connect this mailbox to Dynamics 365.</p>
   <button id="btnSignin" class="primary">Sign in</button>
   <p><button id="btnSwitch" class="mini" type="button">Use a different account</button></p>
 </section>
@@ -31,6 +31,7 @@
     <div id="trackedBanner" class="banner" hidden></div>
     <label class="lbl">Regarding</label>
     <div id="regardingSel" class="chip-row"></div>
+    <p class="muted" id="regHint"></p>
     <div class="row">
       <select id="searchType" aria-label="Record type">
         <option value="opportunity">Opportunity</option>

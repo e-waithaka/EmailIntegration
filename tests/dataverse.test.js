@@ -186,3 +186,40 @@ test('Graph errors are explained', async () => {
   Graph.init({ getToken: async () => 'G', fetchImpl: async () => ({ ok: false, status: 403, json: async () => ({ error: { message: 'Access is denied' } }) }) });
   await assert.rejects(() => Graph.conversationMessages('R', 'me@o.org'), /Microsoft Graph: Access is denied/);
 });
+
+// ---- message-id forms, attachments, multi-regarding -------------------------------------------
+test('message IDs are stored <bracketed> and looked up in both forms', async () => {
+  const log = [];
+  init([
+    [/POST .*\/emails\?/, { json: { activityid: 'E1' } }], [/PATCH/, { status: 204 }],
+    [/GET .*\/emails\?/, { json: { value: [{ activityid: 'E9', messageid: 'bare@x', subject: 's', subcategory: 'Follow conversation' }] } }]
+  ], log);
+  await Dv.trackEmail({ subject: 's', messageId: 'abc@x', from: { address: 'a@x.org' }, to: [] }, {}, null);
+  assert.strictEqual(log.find((l) => l.method === 'POST').body.messageid, '<abc@x>');
+  const rows = await Dv.findTrackedByMessageIds(['<bare@x>']);
+  const url = decodeURIComponent(log.filter((l) => l.method === 'GET').pop().url);
+  assert.ok(url.includes("messageid eq '<bare@x>'") && url.includes("messageid eq 'bare@x'"), 'both forms queried');
+  assert.strictEqual(rows[0].messageId, '<bare@x>', 'result normalised to bracket form');
+});
+
+test('Thread.info normalises a bare own id', () => {
+  assert.strictEqual(Thread.info('References: <a@x>\r\n', 'me@x').own, '<me@x>');
+});
+
+test('attachments are uploaded BEFORE the e-mail is closed; a failing file does not abort', async () => {
+  const log = [];
+  init([
+    [/POST .*\/emails\?/, { json: { activityid: 'E1' } }],
+    [/POST .*activitymimeattachments/, (u, o) => (JSON.parse(o.body).filename === 'bad.pdf' ? { status: 400, json: { error: { message: 'blocked' } } } : { status: 201, json: {} })],
+    [/PATCH/, { status: 204 }]
+  ], log);
+  const r = await Dv.trackEmailFull({ subject: 's', from: { address: 'a@x.org' }, to: [] }, {}, null,
+    { attachments: [{ name: 'ok.pdf', base64: 'QUJD' }, { name: 'bad.pdf', base64: 'QUJD' }] });
+  assert.deepStrictEqual(r.attached, ['ok.pdf']);
+  assert.deepStrictEqual(r.failed, [{ name: 'bad.pdf', error: 'blocked' }]);
+  const order = log.map((l) => l.method + ' ' + (/attachments/.test(l.url) ? 'ATT' : /emails\(/.test(l.url) ? 'CLOSE' : 'EMAIL'));
+  assert.deepStrictEqual(order, ['POST EMAIL', 'POST ATT', 'POST ATT', 'PATCH CLOSE']);
+  const att = log.find((l) => /attachments/.test(l.url)).body;
+  assert.strictEqual(att['objectid_activitypointer@odata.bind'], '/emails(E1)');
+  assert.strictEqual(att.objecttypecode, 'email');
+});
