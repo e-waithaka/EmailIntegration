@@ -7,11 +7,11 @@
 // ---------------------------------------------------------------------------
 window.CRM_CONFIG = {
   // Your Dataverse / Dynamics 365 environment URL, no trailing slash
-  orgUrl: "https://YOURORG.crm.dynamics.com",
+  orgUrl: "https://villagereachcrmsandbox.crm.dynamics.com",
   // Application (client) ID of the Entra ID app registration (see docs/IMPLEMENTATION.md, step 1)
-  clientId: "00000000-0000-0000-0000-000000000000",
+  clientId: "59e32ec6-9583-46b0-be92-49aae95f2ab0",
   // Directory (tenant) ID, or "organizations" to allow any work/school tenant
-  tenantId: "organizations",
+  tenantId: "30edb9ef-429f-4668-a4f5-eeea8fb2c36b",
   // Account to sign in with: '' = always let me choose (default), 'mailbox' = use the Outlook mailbox address,
   // or an explicit account such as 'you@villagereach.org'. Use this when your CRM account differs from your mailbox.
   loginHint: "",
