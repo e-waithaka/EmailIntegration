@@ -87,9 +87,68 @@ test('401 triggers one token refresh then succeeds', async () => {
   assert.deepStrictEqual(toks, [false, true]);
 });
 
-test('createCase requires contact/account customer', async () => {
-  init([], []);
-  await assert.rejects(() => Dv.createCase('t', 'd', { type: 'lead', id: '1' }), /Contact or Account/);
+const awardMeta = { LogicalName: 'vr_award', EntitySetName: 'vr_awards', PrimaryIdAttribute: 'vr_awardid', PrimaryNameAttribute: 'vr_name', HasActivities: true, DisplayName: { UserLocalizedLabel: { Label: 'Award' } } };
+const noStore = (extra) => Dv.init(Object.assign({ orgUrl: 'https://o.crm.dynamics.com/', getToken: async () => 'tok', storage: null }, extra));
+
+test('createAward uses metadata: primary name truncated, single account lookup bound, no Case', async () => {
+  const log = [];
+  noStore({ fetchImpl: fakeFetch([
+    [/GET .*EntityDefinitions\(LogicalName='vr_award'\)\?/, { json: awardMeta }],
+    [/GET .*Attributes\(LogicalName='vr_name'\)/, { json: { MaxLength: 10 } }],
+    [/GET .*vr_award'\)\/ManyToOneRelationships/, { json: { value: [{ ReferencedEntity: 'account', ReferencingAttribute: 'vr_account', ReferencingEntityNavigationPropertyName: 'vr_Account' }] } }],
+    [/POST .*\/vr_awards/, { json: { vr_awardid: '{AW1}' } }]
+  ], log) });
+  const r = await Dv.createAward('A very long award title', 'd', [{ type: 'account', id: 'A1' }, { type: 'contact', id: 'C1' }]);
+  assert.strictEqual(r.id, 'AW1');
+  const post = log.find((l) => l.method === 'POST');
+  assert.strictEqual(post.body.vr_name, 'A very lon');
+  assert.strictEqual(post.body['vr_Account@odata.bind'], '/accounts(A1)');
+  assert.deepStrictEqual(r.linked, ['account']);
+  assert.strictEqual(Dv.createCase, undefined);
+});
+
+test('searchRecords: many tables incl. vr_award, every word must match, inactive toggle', async () => {
+  const log = [];
+  noStore({ searchTables: ['contact', 'vr_award'], searchPrefixes: [], fetchImpl: fakeFetch([
+    [/GET .*EntityDefinitions\?/, { json: { value: [] } }],
+    [/GET .*EntityDefinitions\(LogicalName='vr_award'\)\?/, { json: awardMeta }],
+    [/GET .*\/contacts\?/, { json: { value: [{ contactid: 'C1', fullname: 'Jane Donor', statecode: 0, emailaddress1: 'j@d.org' }] } }],
+    [/GET .*\/vr_awards\?/, { json: { value: [{ vr_awardid: 'W1', vr_name: 'Donor Grant', statecode: 1 }] } }]
+  ], log) });
+  const a = await Dv.searchRecords('jane donor', {});
+  const urls = log.filter((l) => /\/contacts\?|\/vr_awards\?/.test(l.url)).map((l) => decodeURIComponent(l.url));
+  assert.ok(urls.every((u) => u.includes('statecode eq 0')), 'active only by default');
+  assert.ok(urls[0].includes("contains(fullname,'jane')") && urls[0].includes("contains(fullname,'donor')") && urls[0].includes(' and '));
+  const b = await Dv.searchRecords('donor', { includeInactive: true });
+  const inc = log.filter((l) => /\/vr_awards\?/.test(l.url)).pop();
+  assert.ok(!decodeURIComponent(inc.url).includes('statecode eq 0'));
+  const aw = b.results.find((r) => r.type === 'vr_award');
+  assert.ok(aw && aw.inactive && aw.label === 'Award');
+  assert.strictEqual(a.results[0].type, 'contact');
+});
+
+test('regarding a custom table uses the relationship nav name from metadata', async () => {
+  const log = [];
+  noStore({ fetchImpl: fakeFetch([
+    [/GET .*EntityDefinitions\(LogicalName='vr_award'\)\?/, { json: awardMeta }],
+    [/GET .*LogicalName='email'\)\/ManyToOneRelationships/, { json: { value: [{ ReferencingEntityNavigationPropertyName: 'regardingobjectid_vr_award_email' }] } }],
+    [/POST .*\/emails/, { json: { activityid: 'E1' } }],
+    [/PATCH/, { status: 204 }]
+  ], log) });
+  await Dv.trackEmail({ subject: 's', messageId: 'x@y', isOutgoing: false, from: { address: 'a@b.c' }, to: [] }, {}, { type: 'vr_award', id: 'W1' });
+  const post = log.find((l) => l.method === 'POST');
+  assert.strictEqual(post.body['regardingobjectid_vr_award_email@odata.bind'], '/vr_awards(W1)');
+});
+
+test('keepOpen leaves the e-mail as draft; finalizeSent closes it as Sent', async () => {
+  const log = [];
+  noStore({ fetchImpl: fakeFetch([[/POST .*\/emails/, { json: { activityid: 'E1' } }], [/PATCH/, { status: 204 }]], log) });
+  await Dv.trackEmail({ subject: 's', isOutgoing: true, from: { address: 'a@b.c' }, to: [{ address: 'x@y.z' }] }, {}, null, { keepOpen: true });
+  assert.ok(!log.some((l) => l.method === 'PATCH'));
+  await Dv.finalizeSent('E1', { subject: 's2', messageId: 'm@x' });
+  const ps = log.filter((l) => l.method === 'PATCH');
+  assert.strictEqual(ps[0].body.messageid, '<m@x>');
+  assert.deepStrictEqual([ps[1].body.statecode, ps[1].body.statuscode], [1, 3]);
 });
 
 test('error message surfaced from Dataverse', async () => {

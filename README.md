@@ -11,8 +11,9 @@ A read-mode Outlook add-in (works in Outlook on the web, new Outlook, classic Wi
 | + Contact | One click for unknown senders |
 | **Track whole conversation** | Tracks this email, marks the thread as *followed*, auto-tracks later messages you open, optionally backfills earlier ones (Graph) |
 | Follow-up task | Task regarding the chosen record |
-| Support case | Case with Contact/Account as customer |
-| Regarding picker | Search Opportunity, Account, Case, Contact |
+| Award | Creates a `vr_award` linked to the account/opportunity/contact |
+| Compose | Track an email before it is sent |
+| Regarding picker | Search Contacts, Accounts, Opportunities, Awards and every vr_/crf76_ activity table |
 
 Read **docs/IMPLEMENTATION.md** for the full design, setup and rollout.
 

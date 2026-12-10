@@ -1,13 +1,14 @@
-/* Task pane controller. Read-mode Outlook item -> Dataverse. */
+/* Task pane controller. Works for received/sent messages (read mode) and for messages being written (compose mode). */
 (function () {
   'use strict';
   const cfg = window.CRM_CONFIG;
   const $ = (id) => document.getElementById(id);
   const S = {
-    item: null, matches: {}, people: [], regardings: [],   // regardings[0] = primary; the rest get linked copies
+    item: null, compose: false, matches: {}, people: [], regardings: [],   // regardings[0] = primary; the rest get linked copies
     tracked: null,      // CRM row for THIS message, if tracked
     following: null,    // CRM row (this or an ancestor message) carrying the "follow" marker
-    thread: null, rows: [], bodyHtml: '', bodyText: '', busy: false
+    draftIds: [],       // compose: CRM draft e-mails created for this message (primary first)
+    thread: null, rows: [], bodyHtml: '', bodyText: '', subject: '', atts: [], busy: false, loadSeq: 0
   };
 
   // ---- helpers -----------------------------------------------------------------------------
@@ -19,6 +20,7 @@
     kids.flat().forEach((c) => n.append(c && c.nodeType ? c : document.createTextNode(c == null ? '' : c)));
     return n;
   }
+  const lbl = (type) => (Dv.ENT[type] && Dv.ENT[type].label) || type;
   function toast(msg, kind, link) {
     const t = $('toast');
     t.className = kind || '';
@@ -32,69 +34,106 @@
   }
   async function guarded(btn, fn) {
     if (S.busy) return;
-    S.busy = true; btn.disabled = true;
+    S.busy = true; if (btn) btn.disabled = true;
     try { await fn(); } catch (e) { toast((e && e.message) || String(e), 'err'); console.error(e); }
-    finally { S.busy = false; btn.disabled = false; syncButtons(); }
+    finally { S.busy = false; if (btn) btn.disabled = false; syncButtons(); }
   }
-  // Buttons whose state derives from data, not from "is something running"
+  const store = {
+    get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
+    set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* ignore */ } }
+  };
   function syncButtons() {
     if (!S.item) return;
-    $('btnTrack').disabled = !!S.tracked;
-    $('btnFollow').disabled = !!S.following;
-    $('btnUnfollow').hidden = !S.following;
-    $('btnCase').disabled = !pickCustomer();
+    if (S.compose) {
+      const has = S.draftIds.length > 0;
+      $('btnTrackNow').hidden = has; $('btnUpdateDraft').hidden = !has; $('btnUntrack').hidden = !has;
+      $('chkFollowCompose').disabled = has;
+    } else {
+      $('btnTrack').disabled = !!S.tracked;
+      $('btnFollow').disabled = !!S.following;
+      $('btnUnfollow').hidden = !S.following;
+    }
   }
-  const getAsync = (fn) => new Promise((res, rej) => fn((r) => (r.status === Office.AsyncResultStatus.Succeeded ? res(r.value) : rej(new Error(r.error.message)))));
+  const getAsync = (fn) => new Promise((res, rej) => { try { fn((r) => (r.status === Office.AsyncResultStatus.Succeeded ? res(r.value) : rej(new Error(r.error.message)))); } catch (e) { rej(e); } });
   const norm = (p) => ({ address: p.emailAddress, name: p.displayName });
   const mailbox = () => (Office.context.mailbox.userProfile.emailAddress || '').toLowerCase();
 
+  // ---- custom properties (remember which CRM drafts belong to a message) --------------------
+  async function props() { return getAsync((cb) => S.item.loadCustomPropertiesAsync(cb)); }
+  async function readDraftIds() { try { return JSON.parse((await props()).get('crmDraft') || '[]'); } catch (e) { return []; } }
+  async function writeDraftIds(ids) {
+    try { const p = await props(); if (ids.length) p.set('crmDraft', JSON.stringify(ids)); else p.remove('crmDraft'); await getAsync((cb) => p.saveAsync(cb)); } catch (e) { /* best effort */ }
+  }
+
   // ---- load current item -------------------------------------------------------------------
   async function loadItem() {
+    const seq = ++S.loadSeq;
     const item = Office.context.mailbox.item;
-    S.item = item; S.matches = {}; S.regardings = []; S.tracked = null; S.following = null; S.thread = null; S.rows = [];
-    $('toast').hidden = true;
+    S.item = item; S.matches = {}; S.regardings = []; S.tracked = null; S.following = null; S.thread = null; S.rows = []; S.draftIds = [];
+    $('toast').hidden = true; $('searchResults').replaceChildren(); $('suggestBox').hidden = true;
     if (!item) { $('app').hidden = true; return; }
     $('app').hidden = false;
-
-    const from = item.from ? norm(item.from) : null;
-    const to = (item.to || []).map(norm);
-    const cc = (item.cc || []).map(norm);
+    S.compose = typeof item.subject === 'object' && item.subject !== null;
+    $('readButtons').hidden = S.compose; $('composeButtons').hidden = !S.compose;
+    $('peopleTitle').textContent = S.compose ? 'Recipients' : 'People on this email';
     const me = mailbox();
-    S.from = from; S.to = to; S.cc = cc;
-    S.isOutgoing = !!from && from.address.toLowerCase() === me;
-    // People list shows everyone except the signed-in user
+
+    if (S.compose) {
+      const [subject, to, cc, html, text, atts] = await Promise.all([
+        getAsync((cb) => item.subject.getAsync(cb)),
+        getAsync((cb) => item.to.getAsync(cb)).catch(() => []),
+        getAsync((cb) => item.cc.getAsync(cb)).catch(() => []),
+        getAsync((cb) => item.body.getAsync(Office.CoercionType.Html, cb)).catch(() => ''),
+        getAsync((cb) => item.body.getAsync(Office.CoercionType.Text, cb)).catch(() => ''),
+        getAsync((cb) => item.getAttachmentsAsync(cb)).catch(() => [])
+      ]);
+      S.subject = subject || ''; S.to = to.map(norm); S.cc = cc.map(norm); S.bodyHtml = html; S.bodyText = text; S.atts = atts;
+      S.from = { address: Office.context.mailbox.userProfile.emailAddress, name: Office.context.mailbox.userProfile.displayName };
+      S.isOutgoing = true;
+    } else {
+      S.subject = item.subject || '';
+      S.from = item.from ? norm(item.from) : null;
+      S.to = (item.to || []).map(norm); S.cc = (item.cc || []).map(norm);
+      S.isOutgoing = !!S.from && S.from.address.toLowerCase() === me;
+      S.atts = item.attachments || [];
+      const [html, text] = await Promise.all([
+        getAsync((cb) => item.body.getAsync(Office.CoercionType.Html, cb)),
+        getAsync((cb) => item.body.getAsync(Office.CoercionType.Text, cb))
+      ]);
+      S.bodyHtml = html; S.bodyText = text;
+    }
+    if (seq !== S.loadSeq) return;                       // user already moved to another item
+
     const seen = new Set();
-    S.people = [from, ...to, ...cc].filter(Boolean).filter((p) => {
-      const k = p.address.toLowerCase();
-      if (k === me || seen.has(k)) return false;
+    S.people = [S.compose ? null : S.from, ...S.to, ...S.cc].filter(Boolean).filter((p) => {
+      const k = (p.address || '').toLowerCase();
+      if (!k || k === me || seen.has(k)) return false;
       seen.add(k); return true;
     });
 
-    $('taskSubject').value = 'Follow up: ' + (item.subject || '');
+    $('taskSubject').value = 'Follow up: ' + S.subject;
     const d = new Date(); d.setDate(d.getDate() + (cfg.defaultTaskDays || 3));
     $('taskDue').value = d.toISOString().slice(0, 10);
-    const atts = (item.attachments || []).filter((a) => a.attachmentType === 'file' && !a.isInline);
-    $('attCount').textContent = atts.length; $('chkAtt').disabled = !atts.length; $('chkAtt').checked = false;
+    const files = S.atts.filter((a) => a.attachmentType === 'file' && !a.isInline);
+    $('attCount').textContent = files.length; $('chkAtt').disabled = !files.length;
+    $('chkAtt').checked = files.length ? store.get('crm_att', false) : false;
 
-    const [html, text] = await Promise.all([
-      getAsync((cb) => item.body.getAsync(Office.CoercionType.Html, cb)),
-      getAsync((cb) => item.body.getAsync(Office.CoercionType.Text, cb))
-    ]);
-    S.bodyHtml = html; S.bodyText = text;
-
-    // Thread identity from the message headers (Message-ID / In-Reply-To / References)
     let rawHeaders = '';
-    try { rawHeaders = await getAsync((cb) => item.getAllInternetHeadersAsync(cb)); } catch (e) { /* older client: no thread detection */ }
-    S.thread = Thread.info(rawHeaders, item.internetMessageId || '');
+    if (!S.compose) { try { rawHeaders = await getAsync((cb) => item.getAllInternetHeadersAsync(cb)); } catch (e) { /* older client: no thread detection */ } }
+    S.thread = S.compose ? null : Thread.info(rawHeaders, item.internetMessageId || '');
 
     try {
-      S.matches = await Dv.findParticipants(S.people.map((p) => p.address).concat(from ? [from.address] : []).concat(me ? [me] : []));
-      const ids = Thread.queryIds(S.thread, 25).map(Dv.msgId);
-      S.rows = await Dv.findTrackedByMessageIds(ids);
-      const own = Dv.msgId(S.thread.own);
-      S.tracked = S.rows.find((r) => r.messageId === own) || null;
-      S.following = S.rows.find((r) => r.followed) || null;
+      const addrs = S.people.map((p) => p.address).concat(S.from ? [S.from.address] : []).concat(me ? [me] : []);
+      S.matches = await Dv.findParticipants(addrs);
+      if (!S.compose) {
+        const ids = Thread.queryIds(S.thread, 25).map(Dv.msgId);
+        S.rows = await Dv.findTrackedByMessageIds(ids);
+        const own = Dv.msgId(S.thread.own);
+        S.tracked = S.rows.find((r) => r.messageId === own) || null;
+        S.following = S.rows.find((r) => r.followed) || null;
+      }
     } catch (e) { toast('CRM lookup failed: ' + e.message, 'err'); }
+    if (seq !== S.loadSeq) return;
 
     // Default "regarding": the records the followed thread already uses, else first matched contact, else account
     const seenR = new Set();
@@ -109,7 +148,11 @@
       if (first) S.regardings.push({ type: first.type, id: first.id, name: first.name });
     }
     render();
+    suggest(seq);
+    if (S.compose) await composeStart(seq); else await readStart();
+  }
 
+  async function readStart() {
     // Conversation is followed and this message isn't tracked yet: track it automatically.
     if (S.following && !S.tracked && cfg.autoTrackFollowed !== false) {
       try {
@@ -117,8 +160,117 @@
         render();
         toast('You are following this conversation, so this message was tracked automatically.' + (S.lastNote || ''), 'ok', Dv.recordUrl('email', id));
       } catch (e) { toast('Auto-track failed: ' + e.message, 'err'); }
+      return;
+    }
+    // A message you tracked while writing it: close the CRM draft as Sent now that the real message exists.
+    if (S.isOutgoing && !S.tracked) {
+      try {
+        const n = await reconcileSent();
+        if (n) { render(); toast(`This sent message matched ${n} draft(s) you tracked while writing it; they are now recorded as sent in CRM.`, 'ok'); }
+      } catch (e) { console.error('reconcile', e); }
     }
   }
+
+  async function reconcileSent() {
+    let ids = await readDraftIds();
+    if (ids.length) {                                     // drop ids that were deleted or already closed
+      const live = [];
+      for (const id of ids) { const e = await Dv.getEmail(id); if (e && e.statecode === 0) live.push(id); }
+      ids = live;
+    }
+    if (!ids.length) {
+      const since = new Date(Date.now() - 14 * 864e5).toISOString();
+      const found = await Dv.findOpenDrafts(S.subject, since);
+      if (found.length) {
+        const newest = new Date(found[0].createdon).getTime();
+        ids = found.filter((f) => newest - new Date(f.createdon).getTime() < 120000).map((f) => f.id);   // copies are created together
+      }
+    }
+    if (!ids.length) return 0;
+    const msg = { subject: S.subject, bodyHtml: S.bodyHtml, messageId: S.item.internetMessageId };
+    for (const id of ids) await Dv.finalizeSent(id, msg);
+    S.tracked = { id: ids[0], messageId: Dv.msgId(S.item.internetMessageId), followed: false, regarding: S.regardings[0] || null };
+    try { await writeDraftIds([]); } catch (e) { /* ignore */ }
+    return ids.length;
+  }
+
+  // ---- compose mode ------------------------------------------------------------------------
+  async function composeStart(seq) {
+    const ids = await readDraftIds();
+    const live = [];
+    for (const id of ids) { try { const e = await Dv.getEmail(id); if (e && e.statecode === 0) live.push(id); } catch (e) { /* ignore */ } }
+    if (seq !== S.loadSeq) return;
+    S.draftIds = live;
+    if (live.length) $('trackedBanner').hidden = false, $('trackedBanner').replaceChildren('✓ Tracked in CRM as a draft. Use "Update the CRM copy" after you change the message.');
+    // A reply in a conversation someone is following?
+    if (!live.length && S.subject) {
+      try {
+        const f = await Dv.findFollowedBySubject(S.subject);
+        if (f.length && seq === S.loadSeq) {
+          const isReply = /^\s*(re|fw|fwd|aw|wg|sv|vs|antw):/i.test(S.subject);
+          f.forEach((r) => { if (isReply && !S.regardings.some((x) => x.type === r.type && x.id === r.id)) S.regardings.push(r); });
+          if (isReply) { $('chkFollowCompose').checked = true; $('trackedBanner').hidden = false; $('trackedBanner').replaceChildren('This looks like a reply in a conversation that is being followed in CRM. Regarding was filled in and following is on; click "Track this email now".'); }
+          render();
+        }
+      } catch (e) { /* ignore */ }
+    }
+    syncButtons();
+  }
+
+  function composeMsg() {
+    return { subject: S.subject, bodyHtml: S.bodyHtml, isOutgoing: true, date: new Date(), from: S.from, to: S.to, cc: S.cc };
+  }
+
+  async function refreshCompose() {
+    const item = S.item;
+    if (!item || !S.compose) return;
+    const [subject, to, cc, html, text, atts] = await Promise.all([
+      getAsync((cb) => item.subject.getAsync(cb)), getAsync((cb) => item.to.getAsync(cb)).catch(() => []), getAsync((cb) => item.cc.getAsync(cb)).catch(() => []),
+      getAsync((cb) => item.body.getAsync(Office.CoercionType.Html, cb)).catch(() => S.bodyHtml),
+      getAsync((cb) => item.body.getAsync(Office.CoercionType.Text, cb)).catch(() => S.bodyText),
+      getAsync((cb) => item.getAttachmentsAsync(cb)).catch(() => S.atts)
+    ]);
+    S.subject = subject || ''; S.to = to.map(norm); S.cc = cc.map(norm); S.bodyHtml = html; S.bodyText = text; S.atts = atts;
+    const me = mailbox(); const seen = new Set();
+    S.people = [...S.to, ...S.cc].filter((p) => { const k = (p.address || '').toLowerCase(); if (!k || k === me || seen.has(k)) return false; seen.add(k); return true; });
+    const missing = S.people.map((p) => p.address.toLowerCase()).filter((a) => !S.matches[a]);
+    if (missing.length) Object.assign(S.matches, await Dv.findParticipants(missing));
+    const files = S.atts.filter((a) => a.attachmentType === 'file' && !a.isInline);
+    $('attCount').textContent = files.length; $('chkAtt').disabled = !files.length;
+    render();
+  }
+
+  async function doTrackNow() {
+    await refreshCompose();
+    if (!S.to.length && !S.cc.length) throw new Error('Add at least one recipient first.');
+    const att = $('chkAtt').checked ? await collectAttachments() : { files: [], skipped: [] };
+    const targets = S.regardings.length ? S.regardings : [null];
+    const ids = []; const errs = []; const failed = [];
+    for (let i = 0; i < targets.length; i++) {
+      try {
+        const r = await Dv.trackEmailFull(composeMsg(), S.matches, targets[i], { keepOpen: true, follow: $('chkFollowCompose').checked, attachments: att.files });
+        ids.push(r.id); failed.push(...r.failed);
+      } catch (e) { if (i === 0) throw e; errs.push(`${targets[i].name}: ${e.message}`); }
+    }
+    S.draftIds = ids;
+    await writeDraftIds(ids);
+    $('trackedBanner').hidden = false; $('trackedBanner').replaceChildren('✓ Tracked in CRM as a draft.');
+    syncButtons();
+    const notes = [];
+    if (att.files.length) notes.push(`${att.files.length} attachment(s) saved.`);
+    if (failed.length) notes.push('Attachment failed: ' + failed.slice(0, 2).map((f) => `${f.name} (${f.error})`).join('; '));
+    if (att.skipped.length) notes.push('Skipped: ' + att.skipped.join(', ') + '.');
+    if (errs.length) notes.push('Could not copy to: ' + errs.join('; '));
+    toast('Tracked. It will be recorded as sent once you send it and open it from Sent Items.' + (notes.length ? ' ' + notes.join(' ') : ''), 'ok', Dv.recordUrl('email', ids[0]));
+  }
+
+  async function removeDrafts() {
+    for (const id of S.draftIds) { try { await Dv.deleteEmail(id); } catch (e) { if (e.status !== 404) throw e; } }
+    S.draftIds = []; await writeDraftIds([]);
+    $('trackedBanner').hidden = true;
+  }
+  async function doUpdateDraft() { await removeDrafts(); await doTrackNow(); }
+  async function doUntrack() { await removeDrafts(); syncButtons(); toast('Removed from CRM.', 'ok'); }
 
   // ---- render ------------------------------------------------------------------------------
   function render() {
@@ -127,52 +279,88 @@
       const m = S.matches[p.address.toLowerCase()];
       const li = el('li', {},
         el('div', { class: 'n' },
-          el('b', {}, (m ? m.name : p.name || p.address), m ? el('span', { class: 'tag' }, Dv.ENT[m.type].label) : ''),
+          el('b', {}, (m ? m.name : p.name || p.address), m ? el('span', { class: 'tag' }, lbl(m.type)) : ''),
           el('span', { class: 'muted' }, m && m.extra ? `${m.extra} · ${p.address}` : p.address)));
       if (m) {
         const btns = el('span', {});
         if (['contact', 'account'].includes(m.type)) btns.append(el('button', { class: 'mini', title: 'Also track this email under this record', onclick: () => addRegarding({ type: m.type, id: m.id, name: m.name }) }, '+ Regarding'), ' ');
         btns.append(el('button', { class: 'mini', onclick: () => openUrl(Dv.recordUrl(m.type, m.id)) }, 'Open'));
         li.append(btns);
-      }
-      else li.append(el('button', { class: 'mini', onclick: (e) => guarded(e.target, () => addPerson(p)) }, '+ Contact'));
+      } else li.append(el('button', { class: 'mini', onclick: (e) => guarded(e.target, () => addPerson(p)) }, '+ Contact'));
       ul.append(li);
     });
-    if (!S.people.length) ul.append(el('li', {}, el('span', { class: 'muted' }, 'No other participants.')));
+    if (!S.people.length) ul.append(el('li', {}, el('span', { class: 'muted' }, S.compose ? 'Add recipients to see who is in CRM.' : 'No other participants.')));
 
-    const tb = $('trackedBanner');
-    const openLink = S.tracked ? el('a', { href: '#', onclick: (e) => { e.preventDefault(); openUrl(Dv.recordUrl('email', S.tracked.id)); } }, 'Open') : '';
-    if (S.tracked && S.following) { tb.hidden = false; tb.replaceChildren('✓ Tracked · following this conversation. ', openLink); }
-    else if (S.tracked) { tb.hidden = false; tb.replaceChildren('✓ Already tracked in CRM. ', openLink); }
-    else if (S.following) { tb.hidden = false; tb.replaceChildren('Following this conversation. This message is not tracked yet.'); }
-    else tb.hidden = true;
-    $('followHint').textContent = cfg.enableBackfill
-      ? 'Tracks this email, earlier messages in the thread, and every later message you open.'
-      : 'Tracks this email and every later message in the thread you open. Earlier messages are not included.';
+    if (!S.compose) {
+      const tb = $('trackedBanner');
+      const openLink = S.tracked ? el('a', { href: '#', onclick: (e) => { e.preventDefault(); openUrl(Dv.recordUrl('email', S.tracked.id)); } }, 'Open') : '';
+      if (S.tracked && S.following) { tb.hidden = false; tb.replaceChildren('✓ Tracked · following this conversation. ', openLink); }
+      else if (S.tracked) { tb.hidden = false; tb.replaceChildren('✓ Already tracked in CRM. ', openLink); }
+      else if (S.following) { tb.hidden = false; tb.replaceChildren('Following this conversation. This message is not tracked yet.'); }
+      else tb.hidden = true;
+      $('followHint').textContent = cfg.enableBackfill
+        ? 'Tracks this email, earlier messages in the thread, and every later message you open.'
+        : 'Tracks this email and every later message in the thread you open. Earlier messages are not included.';
+    }
 
     const rs = $('regardingSel'); rs.replaceChildren();
-    S.regardings.forEach((r, i) => rs.append(el('span', { class: 'chip' }, `${i === 0 ? '★ ' : ''}${Dv.ENT[r.type].label}: ${r.name}`,
+    S.regardings.forEach((r, i) => rs.append(el('span', { class: 'chip' }, `${i === 0 ? '★ ' : ''}${lbl(r.type)}: ${r.name}`,
       el('button', { 'aria-label': 'Remove', title: 'Remove', onclick: () => { S.regardings.splice(i, 1); render(); } }, '×'))));
     if (!S.regardings.length) rs.append(el('span', { class: 'muted' }, 'None (tracked without a regarding record)'));
     $('regHint').textContent = S.regardings.length > 1
       ? `★ is the primary record. Each of the other ${S.regardings.length - 1} gets its own linked copy of the email, so it shows on that record's timeline.`
-      : 'Add more records (use + Regarding above or search below) to track the same email under several records.';
+      : 'Pick the record this email is about. Add more to show it on several timelines.';
 
-    const cust = pickCustomer();
-    $('caseHint').textContent = cust ? `Customer: ${cust.name} (${Dv.ENT[cust.type].label})` : 'Select a Contact or Account as "Regarding" (or match a sender) first.';
+    renderRecent();
+    const links = awardLinks();
+    $('awardTitle').textContent = awardLabel();
+    $('btnAward').textContent = `Create ${awardLabel().toLowerCase()} from email`;
+    $('awardHint').textContent = links.length ? `Will link to: ${links.map((l) => `${lbl(l.type)} ${l.name || ''}`.trim()).join(', ')} (where the ${awardLabel().toLowerCase()} table has a matching lookup).` : `Creates a new ${awardLabel().toLowerCase()} named after the subject.`;
     syncButtons();
   }
 
-  function pickCustomer() {
-    const rc = S.regardings.find((r) => ['contact', 'account'].includes(r.type));
-    if (rc) return rc;
-    const m = S.people.map((p) => S.matches[p.address.toLowerCase()]).find((x) => x && ['contact', 'account'].includes(x.type));
-    return m ? { type: m.type, id: m.id, name: m.name } : null;
+  const awardLabel = () => (Dv.ENT[cfg.awardTable || 'vr_award'] && Dv.ENT[cfg.awardTable || 'vr_award'].label) || 'Award';
+
+  /** account / opportunity / contact the new award can be linked to */
+  function awardLinks() {
+    const out = [];
+    const add = (l) => { if (l && !out.some((o) => o.type === l.type && o.id === l.id)) out.push(l); };
+    S.regardings.forEach((r) => { if (['account', 'opportunity', 'contact'].includes(r.type)) add(r); });
+    S.people.map((p) => S.matches[p.address.toLowerCase()]).filter(Boolean).forEach((m) => {
+      if (['account', 'contact'].includes(m.type)) add({ type: m.type, id: m.id, name: m.name });
+      if (m.accountId) add({ type: 'account', id: m.accountId, name: '' });
+    });
+    return out;
   }
 
-  // ---- actions -----------------------------------------------------------------------------
+  // ---- suggestions, recent, search ---------------------------------------------------------
+  async function suggest(seq) {
+    try {
+      const sug = await Dv.suggestRelated(S.matches);
+      if (seq !== S.loadSeq) return;
+      const fresh = sug.filter((x) => !S.regardings.some((r) => r.type === x.type && r.id === x.id));
+      const box = $('suggestBox'); const c = $('suggestions'); c.replaceChildren();
+      fresh.slice(0, 8).forEach((x) => c.append(el('span', { class: 'chip sug', title: x.why, onclick: () => { addRegarding(x); box.hidden = true; suggestAgain(seq); } }, `+ ${lbl(x.type)}: ${x.name}`)));
+      box.hidden = !fresh.length;
+    } catch (e) { /* suggestions are optional */ }
+  }
+  const suggestAgain = (seq) => suggest(seq);
+
+  const recent = () => store.get('crm_recent', []);
+  function pushRecent(r) {
+    const list = [{ type: r.type, id: r.id, name: r.name }, ...recent().filter((x) => !(x.type === r.type && x.id === r.id))].slice(0, 8);
+    store.set('crm_recent', list);
+  }
+  function renderRecent() {
+    const list = recent().filter((x) => Dv.ENT[x.type] ? Dv.ENT[x.type].hasActivities !== false : true).filter((x) => !S.regardings.some((r) => r.type === x.type && r.id === x.id));
+    const c = $('recent'); c.replaceChildren();
+    list.slice(0, 6).forEach((x) => c.append(el('span', { class: 'chip sug', onclick: () => addRegarding(x) }, `${lbl(x.type)}: ${x.name}`)));
+    $('recentBox').hidden = !list.length;
+  }
+
   async function addPerson(p) {
-    const id = await Dv.createContact(p.name, p.address);
+    const acc = S.regardings.find((r) => r.type === 'account');
+    const id = await Dv.createContact(p.name, p.address, acc ? acc.id : null);
     S.matches[p.address.toLowerCase()] = { type: 'contact', id, name: p.name || p.address, extra: '' };
     if (!S.regardings.length) S.regardings.push({ type: 'contact', id, name: p.name || p.address });
     render();
@@ -181,22 +369,38 @@
 
   function addRegarding(r) {
     if (!S.regardings.some((x) => x.type === r.type && x.id === r.id)) S.regardings.push({ type: r.type, id: r.id, name: r.name });
+    pushRecent(r);
     render();
   }
 
+  let searchSeq = 0;
   async function doSearch() {
-    const type = $('searchType').value; const text = $('searchText').value;
-    const res = await Dv.searchRecords(type, text);
-    const ul = $('searchResults'); ul.replaceChildren();
-    if (!res.length) ul.append(el('li', {}, el('span', { class: 'muted' }, 'No matches.')));
-    res.forEach((r) => ul.append(el('li', {}, el('span', { class: 'n' }, el('b', {}, r.name)),
-      el('button', { class: 'mini', onclick: () => { addRegarding(r); ul.replaceChildren(); } }, 'Add'))));
+    const text = $('searchText').value.trim();
+    const box = $('searchResults');
+    if (!text) { box.replaceChildren(); return; }
+    const my = ++searchSeq;
+    box.replaceChildren(el('p', { class: 'muted' }, 'Searching…'));
+    store.set('crm_inactive', $('chkInactive').checked); store.set('crm_all', $('chkAll').checked);
+    const res = await Dv.searchRecords(text, { includeInactive: $('chkInactive').checked, all: $('chkAll').checked });
+    if (my !== searchSeq) return;
+    box.replaceChildren();
+    if (!res.results.length) box.append(el('p', { class: 'muted' }, 'No matches. Try fewer words' + ($('chkInactive').checked ? '' : ', or tick "Include inactive"') + ($('chkAll').checked ? '' : ' or "Search every table"') + '.'));
+    const ul = el('ul', { class: 'list grp' });
+    let last = '';
+    res.results.forEach((r) => {
+      if (r.label !== last) { last = r.label; ul.append(el('li', { class: 'gh' }, r.label)); }
+      const can = !Dv.ENT[r.type] || Dv.ENT[r.type].hasActivities !== false;
+      ul.append(el('li', {}, el('span', { class: 'n' }, el('b', {}, r.name, r.inactive ? el('span', { class: 'tag off' }, 'inactive') : ''), r.extra ? el('span', { class: 'muted' }, r.extra) : ''),
+        can ? el('button', { class: 'mini', onclick: () => { addRegarding(r); } }, 'Add') : el('span', { class: 'muted' }, 'n/a')));
+    });
+    box.append(ul);
+    if (res.errors.length) box.append(el('p', { class: 'muted' }, 'Could not search: ' + res.errors.join('; ')));
   }
 
   /** Read the file attachments of the open message (skipping oversize / unreadable ones). */
   async function collectAttachments() {
     const item = S.item;
-    const atts = (item.attachments || []).filter((a) => a.attachmentType === 'file' && !a.isInline);
+    const atts = S.atts.filter((a) => a.attachmentType === 'file' && !a.isInline);
     const files = []; const skipped = [];
     for (const a of atts) {
       if (a.size > cfg.maxAttachmentBytes) { skipped.push(`${a.name} (over ${Math.round(cfg.maxAttachmentBytes / 1048576)} MB)`); continue; }
@@ -220,13 +424,13 @@
     };
     const att = opts.attachments ? await collectAttachments() : { files: [], skipped: [] };
     const targets = S.regardings.length ? S.regardings : [null];
-    const notes = []; let attached = 0; const failed = []; const copyErrors = [];
+    const notes = []; const failed = []; const copyErrors = [];
     let primaryId = null;
     for (let i = 0; i < targets.length; i++) {
       try {
         const r = await Dv.trackEmailFull(msg, S.matches, targets[i], { follow: !!opts.follow, attachments: att.files });
         if (i === 0) primaryId = r.id;
-        attached += r.attached.length; failed.push(...r.failed);
+        failed.push(...r.failed);
       } catch (e) {
         if (i === 0) throw e;                    // primary failed: nothing was tracked
         copyErrors.push(`${targets[i].name}: ${e.message}`);
@@ -247,6 +451,7 @@
 
   async function doTrack() {
     S.lastNote = '';
+    store.set('crm_att', $('chkAtt').checked);
     const id = await trackCurrent({ follow: false, attachments: $('chkAtt').checked });
     render();
     toast('Email tracked.' + (S.lastNote || ''), 'ok', Dv.recordUrl('email', id));
@@ -254,6 +459,7 @@
 
   async function doFollow() {
     S.lastNote = '';
+    store.set('crm_att', $('chkAtt').checked);
     let id;
     if (S.tracked) {
       await Dv.setFollow(S.tracked.id, true);
@@ -261,7 +467,7 @@
     } else {
       id = await trackCurrent({ follow: true, attachments: $('chkAtt').checked });
     }
-    let note = ' Later messages in this thread will be tracked when you open them.';
+    let note = ' Replies and later messages in this thread are tracked automatically whenever you open them (keep the CRM pane pinned).';
     if (cfg.enableBackfill) {
       try { note = ' ' + (await backfill()) + note; }
       catch (e) { note = ` Earlier messages could not be added (${e.message}).` + note; }
@@ -304,54 +510,89 @@
   async function doTask() {
     const subj = $('taskSubject').value.trim(); const due = $('taskDue').value;
     if (!subj || !due) throw new Error('Task needs a subject and due date.');
-    const id = await Dv.createTask(subj, due + 'T17:00:00', 'Created from Outlook: ' + (S.item.subject || ''), S.regardings[0] || null);
+    const id = await Dv.createTask(subj, due + 'T17:00:00', 'Created from Outlook: ' + S.subject, S.regardings[0] || null);
     toast('Task created.', 'ok', Dv.recordUrl('task', id));
   }
 
-  async function doCase() {
-    const cust = pickCustomer();
-    const id = await Dv.createCase(S.item.subject || '(no subject)', S.bodyText, cust);
-    toast('Case created.', 'ok', Dv.recordUrl('incident', id));
+  async function doAward() {
+    const r = await Dv.createAward(S.subject || '(no subject)', S.bodyText, awardLinks());
+    if (Dv.ENT[r.type] && Dv.ENT[r.type].hasActivities) S.regardings.push({ type: r.type, id: r.id, name: S.subject || r.label });
+    render();
+    toast(`${r.label} created` + (r.linked.length ? ` and linked to ${r.linked.join(', ')}` : '') + '. It was added to "Regarding", so tracking this email will show it on the ' + r.label.toLowerCase() + '.', 'ok', Dv.recordUrl(r.type, r.id));
   }
 
   // ---- boot --------------------------------------------------------------------------------
-  // After one successful sign-in we remember it (per pane storage) and sign in again automatically next time.
+  // The pane remembers that you signed in (browser storage + Outlook roaming settings) and reconnects by itself.
   const REMEMBER = 'crm_connected';
-  const remembered = () => { try { return localStorage.getItem(REMEMBER) === '1'; } catch (e) { return false; } };
-  const remember = () => { try { localStorage.setItem(REMEMBER, '1'); } catch (e) { /* ignore */ } };
+  const remembered = () => {
+    try { if (localStorage.getItem(REMEMBER) === '1') return true; } catch (e) { /* ignore */ }
+    try { return Office.context.roamingSettings.get(REMEMBER) === '1'; } catch (e) { return false; }
+  };
+  function remember() {
+    try { localStorage.setItem(REMEMBER, '1'); } catch (e) { /* ignore */ }
+    try { Office.context.roamingSettings.set(REMEMBER, '1'); Office.context.roamingSettings.saveAsync(() => {}); } catch (e) { /* ignore */ }
+  }
+  const naaAvailable = () => { try { return cfg.nestedAppAuth !== false && Office.context.requirements.isSetSupported('NestedAppAuth', '1.1'); } catch (e) { return false; } };
 
-  async function connect(fresh) {
+  let autoMode = false;
+  async function connect(fresh, auto) {
     if (fresh) Auth.switchAccount();
-    Dv.init({ orgUrl: cfg.orgUrl, apiVersion: cfg.apiVersion, follow: cfg.follow, getToken: (force) => Auth.getToken(force, 'dv') });
+    autoMode = !!auto;
+    Dv.init({
+      orgUrl: cfg.orgUrl, apiVersion: cfg.apiVersion, follow: cfg.follow,
+      searchTables: cfg.searchTables, searchPrefixes: cfg.searchPrefixes, searchFields: cfg.searchFields,
+      awardTable: cfg.awardTable, awardExtraFields: cfg.awardExtraFields, awardDescriptionField: cfg.awardDescriptionField,
+      getToken: (force) => Auth.getToken(force, 'dv', { silentOnly: autoMode })
+    });
     Graph.init({ getToken: (force) => Auth.getToken(force, 'graph') });
     try { await Dv.whoAmI(); }                              // forces sign-in + proves access
-    catch (e) { e.message = `${e.message} [${Auth.describe()}; expected tenant ${cfg.tenantId}; orgUrl ${cfg.orgUrl}]`; throw e; }
+    catch (e) {
+      if (/INTERACTIVE_REQUIRED/.test(e.message)) throw e;
+      e.message = `${e.message} [${Auth.describe()}; expected tenant ${cfg.tenantId}; orgUrl ${cfg.orgUrl}]`; throw e;
+    }
+    autoMode = false;
     $('signin').hidden = true;
     remember();
     $('who').textContent = Auth.account() || '';
+    $('btnAward').textContent = 'Create award from email';
     await loadItem();
   }
 
   Office.onReady((info) => {
     if (info.host !== Office.HostType.Outlook) return;
     // Show the sign-in section first so a wiring problem below can never leave the pane blank.
-    $('signin').hidden = false;      // first run needs a user gesture to open the dialog (popup blockers)
+    $('signin').hidden = false;
     try {
       if (/YOURORG/.test(cfg.orgUrl) || /^0+-/.test(cfg.clientId)) { toast('Not configured: edit src/config.js (orgUrl, clientId) and rebuild.', 'err'); return; }
       const on = (id, fn) => { const n = $(id); if (n) n.onclick = fn; };
-      on('btnSignin', (e) => guarded(e.target, () => connect(false)));
-      on('btnSwitch', (e) => guarded(e.target, () => connect(true)));
+      on('btnSignin', (e) => guarded(e.target, () => connect(false, false)));
+      on('btnSwitch', (e) => guarded(e.target, () => connect(true, false)));
       on('btnTrack', (e) => guarded(e.target, doTrack));
       on('btnFollow', (e) => guarded(e.target, doFollow));
       on('btnUnfollow', (e) => guarded(e.target, doUnfollow));
+      on('btnTrackNow', (e) => guarded(e.target, doTrackNow));
+      on('btnUpdateDraft', (e) => guarded(e.target, doUpdateDraft));
+      on('btnUntrack', (e) => guarded(e.target, doUntrack));
       on('btnTask', (e) => guarded(e.target, doTask));
-      on('btnCase', (e) => guarded(e.target, doCase));
+      on('btnAward', (e) => guarded(e.target, doAward));
       on('btnSearch', (e) => guarded(e.target, doSearch));
-      $('searchText').addEventListener('keydown', (e) => { if (e.key === 'Enter') guarded($('btnSearch'), doSearch); });
+      $('chkInactive').checked = store.get('crm_inactive', false); $('chkAll').checked = store.get('crm_all', false);
+      let t = null;
+      $('searchText').addEventListener('input', () => { clearTimeout(t); if ($('searchText').value.trim().length >= 2) t = setTimeout(() => { if (Auth.account()) doSearch().catch((e) => toast(e.message, 'err')); }, 450); });
+      $('searchText').addEventListener('keydown', (e) => { if (e.key === 'Enter') { clearTimeout(t); guarded($('btnSearch'), doSearch); } });
+      ['chkInactive', 'chkAll'].forEach((id) => $(id).addEventListener('change', () => { if ($('searchText').value.trim()) doSearch().catch((e) => toast(e.message, 'err')); }));
       Office.context.mailbox.addHandlerAsync(Office.EventType.ItemChanged, () => { if (Auth.account()) guarded($('btnSignin'), loadItem); });
-      if (remembered()) {            // signed in before: connect straight away, the button stays as a fallback
+      // Compose: keep recipients / subject in step with what the user is typing
+      let rt = null;
+      const bump = () => { clearTimeout(rt); rt = setTimeout(() => { if (S.compose && Auth.account()) refreshCompose().catch(() => {}); }, 900); };
+      try { if (Office.EventType.RecipientsChanged) Office.context.mailbox.item && Office.context.mailbox.item.addHandlerAsync && Office.context.mailbox.item.addHandlerAsync(Office.EventType.RecipientsChanged, bump); } catch (e) { /* not available */ }
+      // Reconnect without a click: remembered sign-in, or Outlook single sign-on
+      if (remembered() || naaAvailable()) {
         $('signinMsg').textContent = 'Signing you in…';
-        guarded($('btnSignin'), () => connect(false)).then(() => { if (!Auth.account()) $('signinMsg').textContent = 'Click Sign in to connect this mailbox to Dynamics 365.'; });
+        const silentOnly = !remembered();
+        guarded($('btnSignin'), () => connect(false, silentOnly)).then(() => {
+          if (!Auth.account()) $('signinMsg').textContent = 'Click Sign in to connect this mailbox to Dynamics 365.';
+        });
       }
     } catch (e) { toast('Startup error: ' + ((e && e.message) || e), 'err'); console.error(e); }
   });

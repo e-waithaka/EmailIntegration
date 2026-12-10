@@ -6,7 +6,7 @@
 
 1. **See CRM context while reading mail** (who is this sender, what are they linked to).
 2. **Capture mail into CRM** (track the email, attachments, link to the right record).
-3. **Act from the mail** (create contact, task, case) without switching apps.
+3. **Act from the mail** (create contact, task, award) without switching apps.
 4. **Automate in the background** (no clicks: mailbox → CRM, CRM → Outlook reminders).
 
 ## 2. Options and cost
@@ -51,7 +51,7 @@ Key design decisions:
 4. Copy **Application (client) ID** and **Directory (tenant) ID** into `src/config.js` together with `orgUrl` (e.g. `https://contoso.crm.dynamics.com`, from Power Platform admin centre → Environments).
 
 ### Step 2: Dataverse security
-Users need, in their existing role: **Create/Read** on Email, Task, Contact, Case (Incident), Activity MIME Attachment, **Read** on Account, Opportunity, User; **Append / Append To** on the records they link to. Standard *Salesperson* / *Customer Service Rep* roles already cover this. Test with a non-admin account first.
+Users need, in their existing role: **Create/Read** on Email, Task, Contact, Award (vr_award), Activity MIME Attachment, **Read** on Account, Opportunity, User; **Append / Append To** on the records they link to. Standard *Salesperson* / *Customer Service Rep* roles already cover this. Test with a non-admin account first.
 
 ### Step 3: Host (free)
 Any static HTTPS host works. Pick one:
@@ -80,13 +80,13 @@ Open an email → **CRM Connector** on the ribbon → *Sign in* (one click is re
 - [ ] Sent-items message → direction Outgoing, status Sent.
 - [ ] Attachment ≤ cap uploaded; larger skipped with a message.
 - [ ] Unknown sender → *+ Contact* creates it and links it.
-- [ ] Task and Case appear with correct regarding/customer.
+- [ ] Task and Award appear with correct regarding/customer.
 - [ ] Repeat in **Outlook on the web, new Outlook, classic Windows, Mac**.
 
 ## 6. Verify-against-your-org items (honest caveats)
 This build was unit-tested (Dataverse client against a mocked API) and UI-tested in a headless browser with Outlook/Dataverse mocked. It has **not** been run against a live tenant, and the manifest could not be sent through Microsoft's online validator from the build sandbox. Before go-live check:
 
-1. **Navigation property names** used for *regarding* binds (`regardingobjectid_<entity>_email`, `_task`) and `customerid_<entity>`. Confirm in `https://<org>/api/data/v9.2/$metadata` if a create returns "undeclared property". Names are built in one place (`trackEmail`, `createTask`, `createCase`).
+1. **Navigation property names** used for *regarding* binds (`regardingobjectid_<entity>_email`, `_task`) and `customerid_<entity>`. Confirm in `https://<org>/api/data/v9.2/$metadata` if a create returns "undeclared property". Standard names are built in one place; for custom tables such as `vr_award` they are read from Dataverse metadata at run time.
 2. **Custom required fields** on Contact/Case in your org will make quick-create fail with a clear message: add them to the payloads.
 3. Run `npx office-addin-manifest validate dist/manifest.xml` on a machine with internet access.
 4. If Outlook on Mac blocks the sign-in dialog, ensure `https://login.microsoftonline.com` is in `AppDomains` (already included) and pop-ups aren't blocked.
@@ -152,8 +152,32 @@ To track replies without opening them, build one flow per mailbox owner: trigger
 
 **Several Regarding records.** A Dynamics email has exactly one *Regarding* record. To track one email under several records the add-in creates the email once for the primary record (marked ★) and a **linked copy** for each extra record, so the email appears on every record's timeline. Add records with **+ Regarding** next to a matched person or with the search box (Add). Contacts who are on the email are already linked as participants, so they see it on their timeline even without a copy. Followed threads reuse the same set of records for later messages. The cost is duplicate email records and, when attachments are included, one copy of each file per record.
 
-**Automatic sign-in.** After the first successful sign-in the pane signs in by itself next time it opens (a short Microsoft window may flash and close). The *Sign in* button stays as a fallback and *Use a different account* still works. Removing the window entirely needs Nested App Authentication, which needs an extra redirect URI (`brk-multihub://<your-host>`) on the app registration; it is not enabled here.
+**Automatic sign-in.** After the first successful sign-in the pane signs in by itself next time it opens (a short Microsoft window may flash and close). The *Sign in* button stays as a fallback and *Use a different account* still works. Version 2 adds Nested App Authentication (section 14), which removes the window entirely.
 
 **Why followed replies still need the pane open.** Outlook add-ins cannot run when mail arrives. A reply is tracked when you select it with the pane open, so **pin the pane** (pin icon) and select replies one after another. Replies you never open need a server-side flow (see section 12).
 
 **Message IDs.** Some Outlook clients return the Message-ID without angle brackets. IDs are now stored in `<bracketed>` form and looked up in both forms, so replies are matched to a followed thread either way.
+
+
+## 14. Version 2: all-record search, Awards, compose mode, single sign-on
+
+**Search finds everything.** The Find box searches several tables at once: Contact, Account, Opportunity, `vr_award` plus every activity-enabled table whose name starts with `vr_` or `crf76_` (found through Dataverse metadata, cached 7 days). Every word you type must match in one of a table's name columns, so "jane donor" works. Results are grouped by table; **Include inactive** shows deactivated records (badged *inactive*; the old version hid them, which is why records seemed to be missing); **Search every table** covers all activity-enabled tables. Recent picks and suggested records (open opportunities and awards of the people on the email) appear as one-click chips. Tune it in `config.js`: `searchTables`, `searchPrefixes`, `searchFields` (extra columns per table).
+Only tables with *Activities* enabled can be a Regarding record; other results show "n/a". Donor data that lives in Contact/Account is covered by default.
+
+**Award replaces Case.** The Case section is gone. *Create award from email* inserts a row in `awardTable` (default `vr_award`): primary name = email subject (cut to the column length), linked to the selected/matched Account, Opportunity or Contact **only when the table has exactly one lookup to that table**. The new award is added to Regarding so the email can be tracked against it. If your award table has required columns, set `awardExtraFields` (e.g. `{ "vr_status": 1 }`); `awardDescriptionField` receives the email text.
+
+**Track before sending (compose mode).** The CRM button now also appears when you write a message. *Track this email now* saves the message in CRM as an open **draft** email (recipients, Regarding, attachments) and remembers the CRM ids on the message. *Update the CRM copy* re-saves after you edit (it replaces the draft); *Remove from CRM* deletes it. When you later open the message from **Sent Items** with the pane, the add-in finds the draft, stores the final subject/text/Message-ID and closes it as **Sent**, so replies link to it. Ticking *Track the whole conversation* marks it followed; writing a reply (Re:) to a followed thread pre-fills Regarding and ticks it. Limit: Outlook add-ins cannot run at the moment of sending without an admin-only event add-in, so a draft that is never opened from Sent Items stays an open draft in CRM.
+Compose mode needs the **new manifest** (section 15).
+
+**Single sign-on.** The pane first tries Nested App Authentication (the token is brokered by Outlook itself: no sign-in window, no click). If that is unavailable (older Outlook, missing redirect URI) it falls back to the sign-in window, remembered in browser storage and Outlook roaming settings, and connects automatically on open. After *Use a different account* the window is preferred on this computer.
+To enable NAA add one more **Single-page application** redirect URI to the app registration: `brk-multihub://e-waithaka.github.io` (host only, no path). Turn off with `nestedAppAuth: false`.
+
+## 15. Deploying version 2, and moving to production
+
+1. Extract the update zip over the project, commit, push; wait for the Pages workflow.
+2. **Re-add the add-in** (manifest changed: compose button): Outlook → Get Add-ins → My add-ins → Custom add-ins → remove the old one → Add from file → the new `manifest.xml` (from `https://<site>/manifest.xml`). Restart Outlook.
+3. **Production switch:** change the GitHub repository variable `CRM_ORG_URL` to the production environment URL (Power Platform admin center → Environments → *Environment URL*), then **Actions → Deploy → Run workflow** (changing a variable does not trigger a build). Check `https://<site>/config.js` shows the new URL. Same tenant and the same app registration work unchanged; production users need a licence and a security role with the privileges in section 5. Run the checklist in section 7 against production with a pilot user.
+4. For a company-wide rollout use Microsoft 365 admin center → Settings → Integrated apps → Upload custom apps (Office Add-in, manifest URL) and assign the pilot group, then everyone. Admin consent link: `https://login.microsoftonline.com/<tenant>/adminconsent?client_id=<clientId>`.
+5. Keep a second copy (another repo/site and add-in ID) pointed at the sandbox if you still need to test changes before they reach users.
+
+**Tracking replies you never open.** Not possible inside an add-in. For truly automatic tracking when someone says "track conversation", add the Power Automate flow described in section 12 (trigger *When a new email arrives (V3)*, match `In-Reply-To`/`References` to emails whose Sub-Category is `Follow conversation`). It is specified, not built.

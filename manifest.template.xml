@@ -5,11 +5,11 @@
            xmlns:mailappor="http://schemas.microsoft.com/office/mailappversionoverrides/1.0"
            xsi:type="MailApp">
   <Id>{{ADDIN_ID}}</Id>
-  <Version>1.0.0.0</Version>
+  <Version>2.0.0.0</Version>
   <ProviderName>{{PROVIDER}}</ProviderName>
   <DefaultLocale>en-US</DefaultLocale>
   <DisplayName DefaultValue="CRM Connector"/>
-  <Description DefaultValue="Track emails, find contacts, and create tasks and cases in Dynamics 365 without leaving Outlook."/>
+  <Description DefaultValue="Track emails, find contacts, and create tasks and awards in Dynamics 365 without leaving Outlook."/>
   <IconUrl DefaultValue="{{BASE_URL}}/assets/icon-64.png"/>
   <HighResolutionIconUrl DefaultValue="{{BASE_URL}}/assets/icon-128.png"/>
   <SupportUrl DefaultValue="{{BASE_URL}}/help.html"/>
@@ -31,10 +31,15 @@
         <RequestedHeight>450</RequestedHeight>
       </DesktopSettings>
     </Form>
+    <Form xsi:type="ItemEdit">
+      <DesktopSettings>
+        <SourceLocation DefaultValue="{{BASE_URL}}/taskpane.html"/>
+      </DesktopSettings>
+    </Form>
   </FormSettings>
   <Permissions>ReadItem</Permissions>
   <Rule xsi:type="RuleCollection" Mode="Or">
-    <Rule xsi:type="ItemIs" ItemType="Message" FormType="Read"/>
+    <Rule xsi:type="ItemIs" ItemType="Message" FormType="ReadOrEdit"/>
   </Rule>
   <DisableEntityHighlighting>false</DisableEntityHighlighting>
   <VersionOverrides xmlns="http://schemas.microsoft.com/office/mailappversionoverrides" xsi:type="VersionOverridesV1_0">
@@ -70,6 +75,29 @@
                 </Group>
               </OfficeTab>
             </ExtensionPoint>
+            <ExtensionPoint xsi:type="MessageComposeCommandSurface">
+              <OfficeTab id="TabDefault">
+                <Group id="msgComposeGroup">
+                  <Label resid="GroupLabel"/>
+                  <Control xsi:type="Button" id="msgComposeOpenPaneButton">
+                    <Label resid="PaneButton.Label"/>
+                    <Supertip>
+                      <Title resid="PaneButton.Label"/>
+                      <Description resid="PaneButton.Tip"/>
+                    </Supertip>
+                    <Icon>
+                      <bt:Image size="16" resid="Icon.16"/>
+                      <bt:Image size="32" resid="Icon.32"/>
+                      <bt:Image size="80" resid="Icon.80"/>
+                    </Icon>
+                    <Action xsi:type="ShowTaskpane">
+                      <SourceLocation resid="Taskpane.Url"/>
+                      <SupportsPinning>true</SupportsPinning>
+                    </Action>
+                  </Control>
+                </Group>
+              </OfficeTab>
+            </ExtensionPoint>
           </DesktopFormFactor>
         </Host>
       </Hosts>
@@ -87,7 +115,7 @@
           <bt:String id="PaneButton.Label" DefaultValue="CRM Connector"/>
         </bt:ShortStrings>
         <bt:LongStrings>
-          <bt:String id="PaneButton.Tip" DefaultValue="Track this email in Dynamics 365, create tasks and cases, and look up the people on it."/>
+          <bt:String id="PaneButton.Tip" DefaultValue="Track this email in Dynamics 365, create tasks and awards, and look up the people on it."/>
         </bt:LongStrings>
       </Resources>
     </VersionOverrides>

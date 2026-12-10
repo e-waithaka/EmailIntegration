@@ -4,6 +4,7 @@
 <link rel="stylesheet" href="taskpane.css">
 <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
 <script src="config.js"></script>
+<script src="lib/msal-browser.min.js"></script>
 <script src="auth.js"></script>
 <script src="dataverse.js"></script>
 <script src="thread.js"></script>
@@ -22,7 +23,7 @@
 
 <main id="app" hidden>
   <section>
-    <h2>People on this email</h2>
+    <h2 id="peopleTitle">People on this email</h2>
     <ul id="people" class="list"></ul>
   </section>
 
@@ -32,22 +33,33 @@
     <label class="lbl">Regarding</label>
     <div id="regardingSel" class="chip-row"></div>
     <p class="muted" id="regHint"></p>
+    <div id="suggestBox" hidden><label class="lbl">Suggested</label><div id="suggestions" class="chip-row"></div></div>
+    <div id="recentBox" hidden><label class="lbl">Recent</label><div id="recent" class="chip-row"></div></div>
     <div class="row">
-      <select id="searchType" aria-label="Record type">
-        <option value="opportunity">Opportunity</option>
-        <option value="account">Account</option>
-        <option value="incident">Case</option>
-        <option value="contact">Contact</option>
-      </select>
-      <input id="searchText" type="search" placeholder="Search by name…" aria-label="Search records">
+      <input id="searchText" type="search" placeholder="Search contacts, accounts, opportunities, awards…" aria-label="Search records">
       <button id="btnSearch">Find</button>
     </div>
-    <ul id="searchResults" class="list"></ul>
+    <div class="opts">
+      <label><input type="checkbox" id="chkInactive"> Include inactive</label>
+      <label><input type="checkbox" id="chkAll"> Search every table</label>
+    </div>
+    <div id="searchResults"></div>
     <label class="chk"><input type="checkbox" id="chkAtt"> Include file attachments (<span id="attCount">0</span>)</label>
-    <button id="btnTrack" class="primary">Track this email</button>
-    <button id="btnFollow" class="primary alt">Track whole conversation</button>
-    <button id="btnUnfollow" class="mini" type="button" hidden>Stop following this conversation</button>
-    <p class="muted" id="followHint">Tracks this email and every later message in the thread you open (and earlier ones if backfill is on).</p>
+
+    <div id="readButtons">
+      <button id="btnTrack" class="primary">Track this email</button>
+      <button id="btnFollow" class="primary alt">Track whole conversation</button>
+      <button id="btnUnfollow" class="mini" type="button" hidden>Stop following this conversation</button>
+      <p class="muted" id="followHint"></p>
+    </div>
+
+    <div id="composeButtons" hidden>
+      <label class="chk"><input type="checkbox" id="chkFollowCompose"> Track the whole conversation (replies get tracked automatically)</label>
+      <button id="btnTrackNow" class="primary">Track this email now</button>
+      <button id="btnUpdateDraft" class="primary alt" hidden>Update the CRM copy</button>
+      <button id="btnUntrack" class="mini" type="button" hidden>Remove from CRM</button>
+      <p class="muted" id="composeHint">Saved in CRM as a draft now; it becomes a sent email when it is sent and you open it from Sent Items.</p>
+    </div>
   </section>
 
   <section>
@@ -57,9 +69,9 @@
   </section>
 
   <section>
-    <h2>Support case</h2>
-    <p class="muted" id="caseHint"></p>
-    <button id="btnCase">Create case from email</button>
+    <h2 id="awardTitle">Award</h2>
+    <p class="muted" id="awardHint"></p>
+    <button id="btnAward">Create award from email</button>
   </section>
 </main>
 <script src="taskpane.js"></script>
